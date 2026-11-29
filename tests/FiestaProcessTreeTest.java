@@ -43,7 +43,58 @@ public final class FiestaProcessTreeTest {
             Thread.sleep(300L);
             check(Files.readAllLines(ticks).size() == stoppedCount,
                 "a child process continued after its parent timed out");
-            System.out.println("Fiesta process-tree timeout checks passed");
+
+            final Path interruptedPid = directory.resolve("interrupted-child.pid");
+            final Path interruptedTicks = directory.resolve("interrupted-ticks.log");
+            final Path interruptedCommand = directory.resolve("interrupted-command.sh");
+            Files.writeString(interruptedCommand, "#!/bin/sh\n"
+                + "set -eu\n"
+                + "python3 '" + childScript + "' '" + interruptedTicks + "' &\n"
+                + "child=$!\n"
+                + "printf '%s\\n' \"$child\" > '" + interruptedPid + "'\n"
+                + "wait \"$child\"\n");
+            Files.setPosixFilePermissions(interruptedCommand, PosixFilePermissions.fromString("rwx------"));
+            final Process interruptedProcess = new ProcessBuilder("/bin/sh", interruptedCommand.toString()).start();
+            final Thread waiter = new Thread(() -> {
+                try {
+                    interruptedProcess.waitFor(30L, TimeUnit.SECONDS);
+                } catch (final InterruptedException ex) {
+                    FiestaProcessTree.destroy(interruptedProcess);
+                    Thread.currentThread().interrupt();
+                }
+            });
+            try {
+                final long interruptedStartupDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+                while ((!Files.isRegularFile(interruptedPid) || !Files.isRegularFile(interruptedTicks))
+                    && System.nanoTime() < interruptedStartupDeadline) {
+                    Thread.sleep(10L);
+                }
+                check(Files.isRegularFile(interruptedPid), "the interrupted child process did not start");
+                check(Files.isRegularFile(interruptedTicks), "the interrupted child process did not write its liveness log");
+                waiter.start();
+                Thread.sleep(50L);
+                waiter.interrupt();
+                waiter.join(TimeUnit.SECONDS.toMillis(3L));
+                check(!waiter.isAlive(), "the interrupted process waiter did not exit");
+                check(!interruptedProcess.isAlive(), "the interrupted parent process is still running");
+                final int interruptedStoppedCount = Files.readAllLines(interruptedTicks).size();
+                Thread.sleep(300L);
+                check(Files.readAllLines(interruptedTicks).size() == interruptedStoppedCount,
+                    "a child process continued after its parent wait was interrupted");
+            } finally {
+                if (waiter.isAlive()) {
+                    waiter.interrupt();
+                    waiter.join(TimeUnit.SECONDS.toMillis(3L));
+                }
+                if (interruptedProcess.isAlive()) {
+                    FiestaProcessTree.destroy(interruptedProcess);
+                }
+                if (Files.isRegularFile(interruptedPid)) {
+                    final long pid = Long.parseLong(Files.readString(interruptedPid).trim());
+                    ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
+                }
+            }
+            System.out.println("Fiesta process-tree timeout and interruption checks passed");
         } finally {
             if (process != null && process.isAlive()) {
                 FiestaProcessTree.destroy(process);
