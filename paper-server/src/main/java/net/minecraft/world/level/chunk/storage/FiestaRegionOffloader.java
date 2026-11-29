@@ -112,6 +112,7 @@ public final class FiestaRegionOffloader {
     }
 
     private static String run(final List<String> arguments, final boolean captureOutput) throws IOException {
+        final long timeout = timeoutSeconds();
         final ProcessBuilder builder = new ProcessBuilder(arguments);
         final Map<String, String> environment = builder.environment();
         environment.clear();
@@ -128,7 +129,6 @@ public final class FiestaRegionOffloader {
         } catch (final IOException ex) {
             throw new IOException("Could not start Fiesta world-tier operation", ex);
         }
-        final long timeout = timeoutSeconds();
         try {
             if (!FiestaProcessTree.waitFor(process, timeout, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier operation timed out after " + timeout + " seconds");

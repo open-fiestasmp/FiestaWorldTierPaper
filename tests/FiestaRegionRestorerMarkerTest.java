@@ -89,6 +89,7 @@ public final class FiestaRegionRestorerMarkerTest {
         checkConcurrentRestore();
         checkRestoreTimeoutKillsChildren();
         checkOffloadTimeoutKillsChildren();
+        checkOffloadTimeoutValidationBeforeStart();
         checkOffloadRequiresJournalLookup();
         checkNoIoJournalLookup();
         checkJournalRecoveryWithoutMarker();
@@ -120,6 +121,44 @@ public final class FiestaRegionRestorerMarkerTest {
         } finally {
             restoreProperty("fiesta.worldTier.journalLookupEnabled", oldLookup);
             Files.deleteIfExists(dimension);
+        }
+    }
+
+    private static void checkOffloadTimeoutValidationBeforeStart() throws Exception {
+        final Path dimension = Files.createTempDirectory("fiesta-offload-timeout-validation-");
+        final Path config = Files.writeString(dimension.resolve("config.json"), "{}\n");
+        final Path started = dimension.resolve("started");
+        final Path command = dimension.resolve("world-tier-command.sh");
+        Files.writeString(command, "#!/bin/sh\n"
+            + "set -eu\n"
+            + ": > '" + started + "'\n"
+            + "printf '%064d\\n' 0\n");
+        Files.setPosixFilePermissions(command, PosixFilePermissions.fromString("rwx------"));
+
+        final String oldCommand = System.getProperty("fiesta.worldTier.command");
+        final String oldConfig = System.getProperty("fiesta.worldTier.config");
+        final String oldTimeout = System.getProperty("fiesta.worldTier.offloadTimeoutSeconds");
+        System.setProperty("fiesta.worldTier.command", command.toString());
+        System.setProperty("fiesta.worldTier.config", config.toString());
+        System.setProperty("fiesta.worldTier.offloadTimeoutSeconds", "0");
+        try {
+            boolean rejected = false;
+            try {
+                FiestaRegionOffloader.publish("minecraft:overworld", 0, 0, "test");
+            } catch (final IOException expected) {
+                rejected = expected.getMessage().contains("between 1 and 7200 seconds");
+            }
+            check(rejected, "invalid offload timeout must be rejected");
+            check(!Files.exists(started), "invalid offload timeout must be rejected before starting the helper");
+        } finally {
+            restoreProperty("fiesta.worldTier.command", oldCommand);
+            restoreProperty("fiesta.worldTier.config", oldConfig);
+            restoreProperty("fiesta.worldTier.offloadTimeoutSeconds", oldTimeout);
+            try (var paths = Files.walk(dimension)) {
+                for (final Path path : paths.sorted((left, right) -> right.compareTo(left)).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            }
         }
     }
 
