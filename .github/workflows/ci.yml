@@ -24,3 +24,46 @@ jobs:
         run: sha256sum --check PATCH.sha256
       - name: Run storage safety fixtures
         run: tests/run-marker-fixture.sh
+
+  paper-integration-build:
+    needs: marker-fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: PaperMC/Paper
+          ref: c5eb0790f199da6c38d0a650e1e5cd5415b28185
+          path: paper
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Apply Fiesta patches and helpers
+        run: |
+          mkdir -p paper/paper-server/patches/features
+          mkdir -p paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io
+          mkdir -p paper/paper-server/src/main/java/net/minecraft/server
+          mkdir -p paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage
+          cp paper-server/patches/features/*.patch paper/paper-server/patches/features/
+          cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionAccessTracker.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
+          cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionLeaseManager.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaWorldTierScheduler.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionOffloader.java paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/
+          cp paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionRestorer.java paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/
+          cp paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaWorldTierRestoreException.java paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/
+      - name: Apply patches
+        working-directory: paper
+        run: ./gradlew applyPatches
+        env:
+          GIT_AUTHOR_NAME: FiestaSMP Engineering
+          GIT_AUTHOR_EMAIL: noreply@github.com
+          GIT_COMMITTER_NAME: FiestaSMP Engineering
+          GIT_COMMITTER_EMAIL: noreply@github.com
+      - name: Build Paper bundler jar
+        working-directory: paper
+        run: ./gradlew createMojmapBundlerJar
