@@ -310,9 +310,11 @@ unchanged. A second disposable run forcibly exited the publisher after one
 member was staged. The incomplete stage and writer lock remained, and no final
 object existed. After confirming the child had exited, the test removed only
 its unique stage and lock; a new publish, remote verification, and guarded
-delete then succeeded. This covers manual recovery after a client process
-exit. Automated stale-lock cleanup, a mid-file disconnect, and a Paper JVM
-crash remain untested.
+delete then succeeded. This upload test covers manual cleanup after a publisher
+exits. Automated stale-lock cleanup remains untested. Separate restore tests
+below cover an interrupted Luna SSH stream and a Paper process stop/restart
+while a marked region is pending. They use disposable fixtures and do not cover
+every crash boundary or a provider-side outage.
 
 The current PR revision has not been deployed to Fiesta. The live Paper JAR
 contains an earlier World Tier build, but the current server starts without the
