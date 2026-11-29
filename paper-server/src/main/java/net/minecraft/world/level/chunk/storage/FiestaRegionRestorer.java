@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import net.minecraft.server.FiestaProcessTree;
 
 /**
  * Restores a marked cold region before Paper interprets a missing local file as
@@ -206,12 +207,11 @@ final class FiestaRegionRestorer {
                 }
 
                 try {
-                    if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                        destroyProcessTree(process);
+                    if (!FiestaProcessTree.waitFor(process, timeoutSeconds, TimeUnit.SECONDS)) {
                         throw new IOException("Fiesta world-tier restore timed out after " + timeoutSeconds + " seconds");
                     }
                 } catch (final InterruptedException ex) {
-                    destroyProcessTree(process);
+                    FiestaProcessTree.destroy(process);
                     Thread.currentThread().interrupt();
                     throw new IOException("Interrupted while restoring a Fiesta world-tier region", ex);
                 }
@@ -308,8 +308,7 @@ final class FiestaRegionRestorer {
             throw new IOException("Could not start the Fiesta world-tier journal command", ex);
         }
         try {
-            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                destroyProcessTree(process);
+            if (!FiestaProcessTree.waitFor(process, timeoutSeconds, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier journal command timed out after " + timeoutSeconds + " seconds");
             }
             if (process.exitValue() == RETRY_EXIT_CODE) {
@@ -329,19 +328,9 @@ final class FiestaRegionRestorer {
             }
             return state;
         } catch (final InterruptedException ex) {
-            destroyProcessTree(process);
+            FiestaProcessTree.destroy(process);
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted during a Fiesta world-tier journal command", ex);
-        }
-    }
-
-    static void destroyProcessTree(final Process process) {
-        process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
-        process.destroyForcibly();
-        try {
-            process.waitFor(10L, TimeUnit.SECONDS);
-        } catch (final InterruptedException ex) {
-            Thread.currentThread().interrupt();
         }
     }
 

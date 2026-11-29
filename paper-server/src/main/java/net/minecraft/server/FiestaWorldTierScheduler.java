@@ -103,13 +103,11 @@ public final class FiestaWorldTierScheduler {
 
         final Process process = builder.start();
         try {
-            if (!process.waitFor(PLAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                process.waitFor(Math.min(PLAN_TIMEOUT_SECONDS, 10L), TimeUnit.SECONDS);
+            if (!FiestaProcessTree.waitFor(process, PLAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier planner timed out");
             }
         } catch (final InterruptedException ex) {
-            process.destroyForcibly();
+            FiestaProcessTree.destroy(process);
             Thread.currentThread().interrupt();
             throw ex;
         }

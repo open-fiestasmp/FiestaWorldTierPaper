@@ -5,7 +5,7 @@ Paper treats missing local data as empty terrain and for coordinating an
 explicit, leased offload call. This project is GPL-3.0
 because it changes Paper's GPL-licensed storage code.
 
-The implementation consists of eight ordered Paper patches and six small Java
+The implementation consists of eight ordered Paper patches and seven small Java
 helpers:
 
 - `paper-server/patches/features/0034-...patch` checks cold-region markers
@@ -41,6 +41,9 @@ helpers:
   companion `fiesta-world-tier restore` command when needed and caps concurrent
   retries for a marked region with a jittered cooldown. On timeout, it also
   stops child transfer processes before returning the failure.
+- `paper-server/src/main/java/.../FiestaProcessTree.java` waits for helper
+  commands and stops their child processes when a timeout or interruption ends
+  the operation. The restore, offload and planner paths share this cleanup.
 - `paper-server/src/main/java/.../FiestaWorldTierRestoreException.java`
   identifies restore failures through Paper and Moonrise exception wrappers.
 - `paper-server/src/main/java/.../FiestaRegionLeaseManager.java` provides the
@@ -60,7 +63,7 @@ Use a clean Paper 1.21.11 source checkout at upstream commit
 `c5eb0790f199da6c38d0a650e1e5cd5415b28185` (the current Fiesta server base).
 Copy the feature patches into
 `paper-server/patches/features/` after the existing feature patches, copy all
-six Java helpers to their matching `paper-server/src/main/java/` package paths,
+seven Java helpers to their matching `paper-server/src/main/java/` package paths,
 verify the patch and helper inputs, then run:
 
 ```sh
@@ -77,7 +80,8 @@ offloader classes. This was an isolated build and was not deployed to Fiesta.
 
 A follow-up clean worktree on 2026-11-25 applied patches 0034–0041 and built
 `createMojmapBundlerJar` after the no-I/O cache changes. The generated server
-JAR contains all six helpers. This build was also isolated and was not deployed.
+JAR contains the then-current six helpers. This build was isolated and was not
+deployed.
 
 All eight patches are ordered and version-specific. Rebase and rebuild them
 when Paper changes; do not apply them blindly to another Paper release.

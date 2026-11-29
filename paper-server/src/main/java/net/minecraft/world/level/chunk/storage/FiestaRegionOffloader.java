@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import net.minecraft.server.FiestaProcessTree;
 
 /** Runs the staged Python tier operation around short Paper region leases. */
 public final class FiestaRegionOffloader {
@@ -129,8 +130,7 @@ public final class FiestaRegionOffloader {
         }
         final long timeout = timeoutSeconds();
         try {
-            if (!process.waitFor(timeout, TimeUnit.SECONDS)) {
-                FiestaRegionRestorer.destroyProcessTree(process);
+            if (!FiestaProcessTree.waitFor(process, timeout, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier operation timed out after " + timeout + " seconds");
             }
             if (process.exitValue() != 0) {
@@ -145,7 +145,7 @@ public final class FiestaRegionOffloader {
             }
             return new String(output, StandardCharsets.US_ASCII);
         } catch (final InterruptedException ex) {
-            FiestaRegionRestorer.destroyProcessTree(process);
+            FiestaProcessTree.destroy(process);
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted during a Fiesta world-tier operation", ex);
         }
