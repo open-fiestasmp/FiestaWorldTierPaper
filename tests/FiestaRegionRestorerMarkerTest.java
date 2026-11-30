@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class FiestaRegionRestorerMarkerTest {
     public static void main(final String[] args) throws Exception {
@@ -332,6 +333,76 @@ public final class FiestaRegionRestorerMarkerTest {
             }
             check(FiestaRegionRestorer.needsRestoreNoIO(regionDirectory, 0, 0),
                 "the region-state cache should discard its oldest entry when its limit is exceeded");
+
+            final FiestaRegionRestorer.BoundedRegionCache<Object> retryCache =
+                new FiestaRegionRestorer.BoundedRegionCache<>(2);
+            final Path first = dimension.resolve("retry-1");
+            final Path second = dimension.resolve("retry-2");
+            final Path third = dimension.resolve("retry-3");
+            final Object firstState = new Object();
+            retryCache.put(first, firstState);
+            retryCache.put(second, new Object());
+            retryCache.put(third, new Object());
+            check(retryCache.get(first) == null,
+                "the bounded retry cache should discard the oldest cooldown state");
+            check(retryCache.get(second) != null && retryCache.get(third) != null,
+                "retry cache eviction should preserve newer cooldown states");
+
+            final int workers = 8;
+            final int capacity = 32;
+            final FiestaRegionRestorer.BoundedRegionCache<Object> concurrentCache =
+                new FiestaRegionRestorer.BoundedRegionCache<>(capacity);
+            final AtomicInteger creations = new AtomicInteger();
+            final Path sharedKey = dimension.resolve("shared-retry");
+            final Object[] sharedValues = new Object[workers];
+            final CountDownLatch ready = new CountDownLatch(workers);
+            final CountDownLatch start = new CountDownLatch(1);
+            final ExecutorService executor = Executors.newFixedThreadPool(workers);
+            try {
+                final List<Future<Object>> sharedResults = new ArrayList<>();
+                for (int worker = 0; worker < workers; ++worker) {
+                    sharedResults.add(executor.submit(() -> {
+                        ready.countDown();
+                        start.await();
+                        return concurrentCache.computeIfAbsent(sharedKey, ignored -> {
+                            creations.incrementAndGet();
+                            return new Object();
+                        });
+                    }));
+                }
+                check(ready.await(5, TimeUnit.SECONDS), "concurrent cache workers did not start");
+                start.countDown();
+                for (int worker = 0; worker < workers; ++worker) {
+                    sharedValues[worker] = sharedResults.get(worker).get(5, TimeUnit.SECONDS);
+                }
+                check(creations.get() == 1, "concurrent cache creation should run once per key");
+                for (int worker = 1; worker < workers; ++worker) {
+                    check(sharedValues[worker] == sharedValues[0], "concurrent cache callers should share one value");
+                }
+
+                final CountDownLatch writesReady = new CountDownLatch(workers);
+                final CountDownLatch writesStart = new CountDownLatch(1);
+                final List<Future<?>> writes = new ArrayList<>();
+                for (int worker = 0; worker < workers; ++worker) {
+                    final int workerId = worker;
+                    writes.add(executor.submit(() -> {
+                        writesReady.countDown();
+                        writesStart.await();
+                        for (int entry = 0; entry < 256; ++entry) {
+                            concurrentCache.put(dimension.resolve("concurrent-" + workerId + "-" + entry), new Object());
+                        }
+                        return null;
+                    }));
+                }
+                check(writesReady.await(5, TimeUnit.SECONDS), "concurrent cache writers did not start");
+                writesStart.countDown();
+                for (final Future<?> write : writes) {
+                    write.get(5, TimeUnit.SECONDS);
+                }
+                check(concurrentCache.size() == capacity, "concurrent cache writes should respect the size limit");
+            } finally {
+                executor.shutdownNow();
+            }
         } finally {
             restoreProperty("fiesta.worldTier.journalLookupEnabled", oldLookup);
             try (var paths = Files.walk(dimension)) {

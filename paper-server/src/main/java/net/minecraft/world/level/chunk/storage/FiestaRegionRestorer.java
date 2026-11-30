@@ -8,11 +8,12 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.minecraft.server.FiestaProcessTree;
@@ -35,11 +36,8 @@ final class FiestaRegionRestorer {
     static final int MAX_CACHED_REGION_STATES = 65_536;
     private static final Pattern MARKER_STATE = Pattern.compile("\\\"state\\\"\\s*:\\s*\\\"(REMOTE_ONLY|EVICTING|RESTORING)\\\"");
     private static final Object[] LOCKS = new Object[256];
-    private static final Map<Path, RestoreRetryState> RETRIES = new ConcurrentHashMap<>();
-    private static final AtomicLong REGION_STATE_CACHE_SEQUENCE = new AtomicLong();
-    private static final AtomicReferenceArray<RegionStateCacheEntry> REGION_STATE_CACHE =
-        new AtomicReferenceArray<>(MAX_CACHED_REGION_STATES);
-    private static final Map<Path, RegionStateCacheEntry> REGION_STATES = new ConcurrentHashMap<>();
+    private static final BoundedRegionCache<RestoreRetryState> RETRIES = new BoundedRegionCache<>(MAX_CACHED_REGION_STATES);
+    private static final BoundedRegionCache<String> REGION_STATES = new BoundedRegionCache<>(MAX_CACHED_REGION_STATES);
 
     static {
         for (int i = 0; i < LOCKS.length; ++i) {
@@ -68,8 +66,7 @@ final class FiestaRegionRestorer {
                 }
                 final Path terrainRegion = terrainRegionPath(storageFolder, chunkX, chunkZ);
                 final BasicFileAttributes terrain = attributesOrNull(terrainRegion);
-                final RegionStateCacheEntry cached = REGION_STATES.get(marker);
-                final String cachedState = cached == null ? null : cached.state;
+                final String cachedState = REGION_STATES.get(marker);
                 if ("LOCAL".equals(cachedState) && terrain != null && terrain.isRegularFile()) {
                     return false;
                 }
@@ -77,7 +74,7 @@ final class FiestaRegionRestorer {
                     return false;
                 }
                 if (cachedState != null) {
-                    REGION_STATES.remove(marker, cached);
+                    REGION_STATES.remove(marker, cachedState);
                 }
                 final String state = runJournalCommand(
                     storageFolder, dimensionKey, chunkX, chunkZ, "region-state", STATE_TIMEOUT_SECONDS
@@ -103,8 +100,7 @@ final class FiestaRegionRestorer {
 
     static boolean needsRestoreNoIO(final Path storageFolder, final int chunkX, final int chunkZ) {
         try {
-            final RegionStateCacheEntry cached = REGION_STATES.get(markerPath(storageFolder, chunkX, chunkZ));
-            final String state = cached == null ? null : cached.state;
+            final String state = REGION_STATES.get(markerPath(storageFolder, chunkX, chunkZ));
             return worldTierConfigured() ? !"UNTRACKED".equals(state) : !"NO_MARKER".equals(state);
         } catch (final IOException | RuntimeException ignored) {
             return true;
@@ -282,26 +278,7 @@ final class FiestaRegionRestorer {
     }
 
     private static void cacheRegionState(final Path marker, final String state) {
-        final RegionStateCacheEntry existing = REGION_STATES.get(marker);
-        if (existing != null) {
-            existing.state = state;
-            return;
-        }
-
-        final RegionStateCacheEntry entry = new RegionStateCacheEntry(marker, state);
-        final RegionStateCacheEntry previous = REGION_STATES.putIfAbsent(marker, entry);
-        if (previous != null) {
-            previous.state = state;
-            return;
-        }
-
-        final int slot = (int) Math.floorMod(
-            REGION_STATE_CACHE_SEQUENCE.getAndIncrement(), MAX_CACHED_REGION_STATES
-        );
-        final RegionStateCacheEntry evicted = REGION_STATE_CACHE.getAndSet(slot, entry);
-        if (evicted != null) {
-            REGION_STATES.remove(evicted.marker, evicted);
-        }
+        REGION_STATES.put(marker, state);
     }
 
     private static String runJournalCommand(
@@ -377,13 +354,70 @@ final class FiestaRegionRestorer {
         }
     }
 
-    private static final class RegionStateCacheEntry {
-        private final Path marker;
-        private volatile String state;
+    static final class BoundedRegionCache<V> {
+        private final Map<Path, CacheEntry<V>> entries = new ConcurrentHashMap<>();
+        private final AtomicReferenceArray<CacheEntry<V>> insertionOrder;
+        private long sequence;
 
-        private RegionStateCacheEntry(final Path marker, final String state) {
-            this.marker = marker;
-            this.state = state;
+        BoundedRegionCache(final int maximumSize) {
+            if (maximumSize < 1) {
+                throw new IllegalArgumentException("maximumSize must be positive");
+            }
+            this.insertionOrder = new AtomicReferenceArray<>(maximumSize);
+        }
+
+        V get(final Path key) {
+            final CacheEntry<V> entry = this.entries.get(key);
+            return entry == null ? null : entry.value;
+        }
+
+        synchronized V put(final Path key, final V value) {
+            final CacheEntry<V> current = this.entries.get(key);
+            if (current != null) {
+                current.value = value;
+                return value;
+            }
+            return this.insert(key, value);
+        }
+
+        synchronized V computeIfAbsent(final Path key, final Function<? super Path, ? extends V> create) {
+            final CacheEntry<V> current = this.entries.get(key);
+            return current == null ? this.insert(key, create.apply(key)) : current.value;
+        }
+
+        synchronized V remove(final Path key) {
+            final CacheEntry<V> entry = this.entries.remove(key);
+            return entry == null ? null : entry.value;
+        }
+
+        synchronized boolean remove(final Path key, final V value) {
+            final CacheEntry<V> entry = this.entries.get(key);
+            return entry != null && Objects.equals(entry.value, value) && this.entries.remove(key, entry);
+        }
+
+        int size() {
+            return this.entries.size();
+        }
+
+        private V insert(final Path key, final V value) {
+            final CacheEntry<V> entry = new CacheEntry<>(key, value);
+            this.entries.put(key, entry);
+            final int slot = Math.floorMod(this.sequence++, this.insertionOrder.length());
+            final CacheEntry<V> evicted = this.insertionOrder.getAndSet(slot, entry);
+            if (evicted != null) {
+                this.entries.remove(evicted.key, evicted);
+            }
+            return value;
+        }
+
+        private static final class CacheEntry<V> {
+            private final Path key;
+            private volatile V value;
+
+            private CacheEntry(final Path key, final V value) {
+                this.key = key;
+                this.value = value;
+            }
         }
     }
 
