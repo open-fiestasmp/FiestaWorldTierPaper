@@ -39,9 +39,9 @@ helpers:
   to the retry handler, which reports them at a bounded warning rate.
 - `paper-server/src/main/java/.../FiestaRegionRestorer.java` invokes the
   companion `fiesta-world-tier restore` command when needed, limits active
-  restore helpers to four per Paper process, and applies a jittered cooldown to
-  failed region requests. On timeout, it also stops child transfer processes
-  before returning the failure.
+  restore helpers and journal-state lookups to four each per Paper process,
+  and applies a jittered cooldown to failed region requests. A timeout or
+  interruption also stops the child transfer processes.
 - `paper-server/src/main/java/.../FiestaProcessTree.java` waits for helper
   commands and stops their child processes when a timeout or interruption ends
   the operation. The restore, offload and planner paths share this cleanup.

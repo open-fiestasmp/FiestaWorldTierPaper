@@ -92,6 +92,7 @@ public final class FiestaRegionRestorerMarkerTest {
         checkConcurrentRestore();
         checkJournalRecoveryWithoutMarker();
         checkConcurrentRestoreLimit();
+        checkConcurrentJournalLookupLimit();
         checkRegionStateCacheBounded();
         checkRestoreTimeoutKillsChildren();
         checkOffloadTimeoutKillsChildren();
@@ -654,6 +655,150 @@ public final class FiestaRegionRestorerMarkerTest {
             restoreProperty("fiesta.worldTier.command", oldCommand);
             restoreProperty("fiesta.worldTier.config", oldConfig);
             restoreProperty("fiesta.worldTier.restoreTimeoutSeconds", oldTimeout);
+            try (var paths = Files.walk(dimension)) {
+                for (final Path path : paths.sorted((left, right) -> right.compareTo(left)).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+
+    private static void checkConcurrentJournalLookupLimit() throws Exception {
+        final Path dimension = Files.createTempDirectory("fiesta-journal-lookup-limit-");
+        final Path regionDirectory = Files.createDirectories(dimension.resolve("region"));
+        final Path config = Files.writeString(dimension.resolve("lookup-config.json"), "{}\n");
+        final Path metrics = Files.writeString(dimension.resolve("lookup-metrics"), "0 0\n");
+        final Path readyDirectory = Files.createDirectories(dimension.resolve("lookup-ready"));
+        final Path releaseFile = dimension.resolve("lookup-release");
+        final Path command = dimension.resolve("lookup-command.sh");
+        final String script = "#!/bin/sh\n"
+            + "set -eu\n"
+            + "operation=$1; shift\n"
+            + "dimension_root=\nregion_x=\nregion_z=\n"
+            + "while [ \"$#\" -gt 0 ]; do\n"
+            + "  case \"$1\" in\n"
+            + "    --dimension-root) dimension_root=$2; shift 2 ;;\n"
+            + "    --region-x) region_x=$2; shift 2 ;;\n"
+            + "    --region-z) region_z=$2; shift 2 ;;\n"
+            + "    *) shift ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "[ \"$operation\" = region-state ]\n"
+            + "exec python3 - '" + metrics + "' '" + readyDirectory + "' '" + releaseFile
+            + "' \"$region_x\" \"$region_z\" <<'PY'\n"
+            + "import fcntl\n"
+            + "import sys\n"
+            + "import time\n"
+            + "from pathlib import Path\n"
+            + "metrics, ready, release = map(Path, sys.argv[1:4])\n"
+            + "region_x, region_z = sys.argv[4:6]\n"
+            + "lock = metrics.with_suffix('.lock')\n"
+            + "def update(delta):\n"
+            + "    with lock.open('a+') as lock_stream:\n"
+            + "        fcntl.flock(lock_stream, fcntl.LOCK_EX)\n"
+            + "        with metrics.open('r+') as stream:\n"
+            + "            stream.seek(0)\n"
+            + "            active, maximum = map(int, stream.read().split())\n"
+            + "            active += delta\n"
+            + "            maximum = max(maximum, active)\n"
+            + "            stream.seek(0)\n"
+            + "            stream.truncate()\n"
+            + "            stream.write(f'{active} {maximum}\\n')\n"
+            + "            stream.flush()\n"
+            + "        fcntl.flock(lock_stream, fcntl.LOCK_UN)\n"
+            + "update(1)\n"
+            + "(ready / f'{region_x}.{region_z}').touch()\n"
+            + "try:\n"
+            + "    deadline = time.monotonic() + 8\n"
+            + "    while not release.exists() and time.monotonic() < deadline:\n"
+            + "        time.sleep(0.01)\n"
+            + "    if not release.exists():\n"
+            + "        raise SystemExit(1)\n"
+            + "    print('UNTRACKED')\n"
+            + "finally:\n"
+            + "    update(-1)\n"
+            + "PY\n";
+        Files.writeString(command, script);
+        Files.setPosixFilePermissions(command, PosixFilePermissions.fromString("rwx------"));
+
+        final String oldCommand = System.getProperty("fiesta.worldTier.command");
+        final String oldConfig = System.getProperty("fiesta.worldTier.config");
+        final String oldLookup = System.getProperty("fiesta.worldTier.journalLookupEnabled");
+        System.setProperty("fiesta.worldTier.command", command.toString());
+        System.setProperty("fiesta.worldTier.config", config.toString());
+        System.setProperty("fiesta.worldTier.journalLookupEnabled", "true");
+
+        final int workers = FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS * 2;
+        final CountDownLatch ready = new CountDownLatch(workers);
+        final CountDownLatch start = new CountDownLatch(1);
+        final ExecutorService executor = Executors.newFixedThreadPool(workers);
+        try {
+            final List<Future<Boolean>> attempts = new ArrayList<>();
+            for (int regionX = 0; regionX < workers; ++regionX) {
+                final int chunkX = regionX << 5;
+                attempts.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return FiestaRegionRestorer.needsRestore(regionDirectory, "minecraft:overworld", chunkX, 0);
+                }));
+            }
+            check(ready.await(5, TimeUnit.SECONDS), "journal lookup workers did not start");
+            start.countDown();
+
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            int readyCount = 0;
+            int completedCount = 0;
+            while (System.nanoTime() < deadline) {
+                try (var paths = Files.list(readyDirectory)) {
+                    readyCount = (int) paths.count();
+                }
+                completedCount = (int) attempts.stream().filter(Future::isDone).count();
+                if (readyCount == FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS
+                    && completedCount == workers - FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS) {
+                    break;
+                }
+                Thread.sleep(10L);
+            }
+            check(readyCount == FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS,
+                "journal-state helpers should stop at the global lookup limit");
+            check(completedCount == workers - FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS,
+                "excess journal lookups should fail closed without starting a helper");
+            Files.writeString(releaseFile, "continue\n");
+
+            final List<Integer> retryRegions = new ArrayList<>();
+            for (int index = 0; index < attempts.size(); ++index) {
+                final boolean needsRestore = attempts.get(index).get(10, TimeUnit.SECONDS);
+                if (needsRestore) {
+                    retryRegions.add(index);
+                }
+            }
+            check(retryRegions.size() == workers - FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS,
+                "only lookups denied by the cap should fail closed");
+
+            final List<Future<Boolean>> retries = new ArrayList<>();
+            for (final int regionX : retryRegions) {
+                retries.add(executor.submit(() -> FiestaRegionRestorer.needsRestore(
+                    regionDirectory, "minecraft:overworld", regionX << 5, 0
+                )));
+            }
+            for (final Future<Boolean> retry : retries) {
+                check(!retry.get(10, TimeUnit.SECONDS), "a denied journal lookup should succeed on retry");
+            }
+
+            final String[] counts = Files.readString(metrics).trim().split(" ");
+            check(Integer.parseInt(counts[0]) == 0, "journal lookup helpers should all exit");
+            check(Integer.parseInt(counts[1]) == FiestaRegionRestorer.MAX_CONCURRENT_JOURNAL_LOOKUPS,
+                "journal lookup helpers should never exceed the configured cap");
+        } finally {
+            Files.writeString(releaseFile, "continue\n");
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
+            restoreProperty("fiesta.worldTier.command", oldCommand);
+            restoreProperty("fiesta.worldTier.config", oldConfig);
+            restoreProperty("fiesta.worldTier.journalLookupEnabled", oldLookup);
+            for (int regionX = 0; regionX < workers; ++regionX) {
+                FiestaRegionRestorer.invalidate(regionDirectory, regionX << 5, 0);
+            }
             try (var paths = Files.walk(dimension)) {
                 for (final Path path : paths.sorted((left, right) -> right.compareTo(left)).toList()) {
                     Files.deleteIfExists(path);

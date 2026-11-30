@@ -35,10 +35,12 @@ final class FiestaRegionRestorer {
     private static final long DEFAULT_TIMEOUT_SECONDS = 300L;
     private static final long STATE_TIMEOUT_SECONDS = 15L;
     static final int MAX_CONCURRENT_RESTORES = 4;
+    static final int MAX_CONCURRENT_JOURNAL_LOOKUPS = 4;
     static final int MAX_CACHED_REGION_STATES = 65_536;
     private static final Pattern MARKER_STATE = Pattern.compile("\\\"state\\\"\\s*:\\s*\\\"(REMOTE_ONLY|EVICTING|RESTORING)\\\"");
     private static final Object[] LOCKS = new Object[256];
     private static final Semaphore RESTORE_PERMITS = new Semaphore(MAX_CONCURRENT_RESTORES);
+    private static final Semaphore JOURNAL_LOOKUP_PERMITS = new Semaphore(MAX_CONCURRENT_JOURNAL_LOOKUPS);
     private static final BoundedRegionCache<RestoreRetryState> RETRIES = new BoundedRegionCache<>(MAX_CACHED_REGION_STATES);
     private static final BoundedRegionCache<String> REGION_STATES = new BoundedRegionCache<>(MAX_CACHED_REGION_STATES);
 
@@ -335,14 +337,17 @@ final class FiestaRegionRestorer {
         builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 
         final boolean restoresRegion = "recover-region".equals(operation);
-        if (restoresRegion && !RESTORE_PERMITS.tryAcquire()) {
-            throw new IOException("Concurrent Fiesta world-tier restores are at capacity");
+        final boolean readsRegionState = "region-state".equals(operation);
+        final Semaphore permits = restoresRegion ? RESTORE_PERMITS
+            : readsRegionState ? JOURNAL_LOOKUP_PERMITS : null;
+        if (permits != null && !permits.tryAcquire()) {
+            throw new IOException("Concurrent Fiesta world-tier journal helpers are at capacity");
         }
         try {
             return runJournalProcess(builder, timeoutSeconds);
         } finally {
-            if (restoresRegion) {
-                RESTORE_PERMITS.release();
+            if (permits != null) {
+                permits.release();
             }
         }
     }
