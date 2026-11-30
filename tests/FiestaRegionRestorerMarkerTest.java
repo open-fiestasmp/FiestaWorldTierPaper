@@ -5,7 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -88,13 +90,14 @@ public final class FiestaRegionRestorerMarkerTest {
             }
         }
         checkConcurrentRestore();
+        checkJournalRecoveryWithoutMarker();
+        checkConcurrentRestoreLimit();
         checkRegionStateCacheBounded();
         checkRestoreTimeoutKillsChildren();
         checkOffloadTimeoutKillsChildren();
         checkOffloadTimeoutValidationBeforeStart();
         checkOffloadRequiresJournalLookup();
         checkNoIoJournalLookup();
-        checkJournalRecoveryWithoutMarker();
         System.out.println("FiestaRegionRestorer marker fixture passed");
     }
 
@@ -498,6 +501,177 @@ public final class FiestaRegionRestorerMarkerTest {
                     Files.deleteIfExists(path);
                 }
             }
+        }
+    }
+
+    private static void checkConcurrentRestoreLimit() throws Exception {
+        final Path dimension = Files.createTempDirectory("fiesta-region-restore-limit-");
+        final Path regionDirectory = Files.createDirectories(dimension.resolve("region"));
+        final Path markerDirectory = Files.createDirectories(dimension.resolve(".world-tier/remote"));
+        final Path config = Files.writeString(dimension.resolve("restore-config.json"), "{}\n");
+        final Path metrics = Files.writeString(dimension.resolve("restore-metrics"), "0 0\n");
+        final Path readyDirectory = Files.createDirectories(dimension.resolve("restore-ready"));
+        final Path releaseFile = dimension.resolve("restore-release");
+        final Path command = dimension.resolve("restore-command.sh");
+        final String script = "#!/bin/sh\n"
+            + "set -eu\n"
+            + "dimension_root=\nregion_x=\nregion_z=\n"
+            + "while [ \"$#\" -gt 0 ]; do\n"
+            + "  case \"$1\" in\n"
+            + "    --dimension-root) dimension_root=$2; shift 2 ;;\n"
+            + "    --region-x) region_x=$2; shift 2 ;;\n"
+            + "    --region-z) region_z=$2; shift 2 ;;\n"
+            + "    *) shift ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "exec python3 - '" + metrics + "' '" + readyDirectory + "' '" + releaseFile
+            + "' \"$dimension_root\" \"$region_x\" \"$region_z\" <<'PY'\n"
+            + "import fcntl\n"
+            + "import sys\n"
+            + "import time\n"
+            + "from pathlib import Path\n"
+            + "metrics, ready, release, root = map(Path, sys.argv[1:5])\n"
+            + "region_x, region_z = sys.argv[5:7]\n"
+            + "lock = metrics.with_suffix('.lock')\n"
+            + "def update(delta):\n"
+            + "    with lock.open('a+') as lock_stream:\n"
+            + "        fcntl.flock(lock_stream, fcntl.LOCK_EX)\n"
+            + "        with metrics.open('r+') as stream:\n"
+            + "            stream.seek(0)\n"
+            + "            active, maximum = map(int, stream.read().split())\n"
+            + "            active += delta\n"
+            + "            maximum = max(maximum, active)\n"
+            + "            stream.seek(0)\n"
+            + "            stream.truncate()\n"
+            + "            stream.write(f'{active} {maximum}\\n')\n"
+            + "            stream.flush()\n"
+            + "        fcntl.flock(lock_stream, fcntl.LOCK_UN)\n"
+            + "update(1)\n"
+            + "(ready / f'{region_x}.{region_z}').touch()\n"
+            + "try:\n"
+            + "    deadline = time.monotonic() + 8\n"
+            + "    while not release.exists() and time.monotonic() < deadline:\n"
+            + "        time.sleep(0.01)\n"
+            + "    if not release.exists():\n"
+            + "        raise SystemExit(1)\n"
+            + "    (root / 'region' / f'r.{region_x}.{region_z}.mca').write_text('saved region\\n')\n"
+            + "    (root / '.world-tier' / 'remote' / f'r.{region_x}.{region_z}.json').unlink()\n"
+            + "finally:\n"
+            + "    update(-1)\n"
+            + "PY\n";
+        Files.writeString(command, script);
+        Files.setPosixFilePermissions(command, PosixFilePermissions.fromString("rwx------"));
+
+        final int workers = FiestaRegionRestorer.MAX_CONCURRENT_RESTORES * 2;
+        final List<Integer> regionXs = new ArrayList<>();
+        final Set<Integer> lockStripes = new HashSet<>();
+        for (int candidate = 0; regionXs.size() < workers; ++candidate) {
+            final Path marker = markerDirectory.resolve("r." + candidate + ".0.json").toAbsolutePath().normalize();
+            final int stripe = (marker.hashCode() & 0x7fffffff) % 256;
+            if (lockStripes.add(stripe)) {
+                regionXs.add(candidate);
+                Files.writeString(marker, "{\"state\":\"REMOTE_ONLY\"}\n");
+            }
+        }
+
+        final String oldCommand = System.getProperty("fiesta.worldTier.command");
+        final String oldConfig = System.getProperty("fiesta.worldTier.config");
+        final String oldTimeout = System.getProperty("fiesta.worldTier.restoreTimeoutSeconds");
+        System.setProperty("fiesta.worldTier.command", command.toString());
+        System.setProperty("fiesta.worldTier.config", config.toString());
+        System.setProperty("fiesta.worldTier.restoreTimeoutSeconds", "10");
+
+        final CountDownLatch ready = new CountDownLatch(workers);
+        final CountDownLatch start = new CountDownLatch(1);
+        final ExecutorService executor = Executors.newFixedThreadPool(workers);
+        try {
+            final List<Future<Boolean>> attempts = new ArrayList<>();
+            for (final int regionX : regionXs) {
+                attempts.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return tryRestore(regionDirectory, regionX);
+                }));
+            }
+            check(ready.await(5, TimeUnit.SECONDS), "restore-limit workers did not start");
+            start.countDown();
+
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            int readyCount = 0;
+            int completedCount = 0;
+            while (System.nanoTime() < deadline) {
+                try (var paths = Files.list(readyDirectory)) {
+                    readyCount = (int) paths.count();
+                }
+                completedCount = (int) attempts.stream().filter(Future::isDone).count();
+                if (readyCount == FiestaRegionRestorer.MAX_CONCURRENT_RESTORES
+                    && completedCount == workers - FiestaRegionRestorer.MAX_CONCURRENT_RESTORES) {
+                    break;
+                }
+                Thread.sleep(10L);
+            }
+            check(readyCount == FiestaRegionRestorer.MAX_CONCURRENT_RESTORES,
+                "restore processes should stop at the global concurrency limit");
+            check(completedCount == workers - FiestaRegionRestorer.MAX_CONCURRENT_RESTORES,
+                "excess restore requests should fail fast while all permits are held");
+            Files.writeString(releaseFile, "continue\n");
+
+            final List<Integer> retryRegions = new ArrayList<>();
+            int firstPassRestored = 0;
+            for (int index = 0; index < attempts.size(); ++index) {
+                if (attempts.get(index).get(10, TimeUnit.SECONDS)) {
+                    ++firstPassRestored;
+                } else {
+                    retryRegions.add(regionXs.get(index));
+                }
+            }
+            check(firstPassRestored == FiestaRegionRestorer.MAX_CONCURRENT_RESTORES,
+                "only the requests holding restore permits should complete on the first pass");
+            Thread.sleep(1_100L);
+
+            final List<Future<Boolean>> retries = new ArrayList<>();
+            for (final int regionX : retryRegions) {
+                retries.add(executor.submit(() -> tryRestore(regionDirectory, regionX)));
+            }
+            for (final Future<Boolean> retry : retries) {
+                check(retry.get(10, TimeUnit.SECONDS), "a restore denied by the limit should succeed on retry");
+            }
+
+            final String[] counts = Files.readString(metrics).trim().split(" ");
+            check(Integer.parseInt(counts[0]) == 0, "restore processes should release every permit");
+            check(Integer.parseInt(counts[1]) == FiestaRegionRestorer.MAX_CONCURRENT_RESTORES,
+                "the helper process count should reach, but never exceed, the configured limit");
+            for (final int regionX : regionXs) {
+                check(Files.isRegularFile(regionDirectory.resolve("r." + regionX + ".0.mca")),
+                    "every retry should restore its saved region");
+                check(!Files.exists(markerDirectory.resolve("r." + regionX + ".0.json")),
+                    "every published region should clear its remote marker");
+            }
+        } finally {
+            Files.writeString(releaseFile, "continue\n");
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
+            restoreProperty("fiesta.worldTier.command", oldCommand);
+            restoreProperty("fiesta.worldTier.config", oldConfig);
+            restoreProperty("fiesta.worldTier.restoreTimeoutSeconds", oldTimeout);
+            try (var paths = Files.walk(dimension)) {
+                for (final Path path : paths.sorted((left, right) -> right.compareTo(left)).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+
+    private static boolean tryRestore(final Path regionDirectory, final int regionX) throws IOException {
+        try {
+            return FiestaRegionRestorer.restoreIfMarked(
+                regionDirectory, "minecraft:overworld", regionX << 5, 0
+            );
+        } catch (final FiestaWorldTierRestoreException ex) {
+            if (ex.isRetryable()) {
+                return false;
+            }
+            throw ex;
         }
     }
 

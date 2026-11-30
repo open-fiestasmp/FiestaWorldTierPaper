@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -33,9 +34,11 @@ final class FiestaRegionRestorer {
     private static final String DEFAULT_CONFIG = "/etc/fiesta-world-tier/config.json";
     private static final long DEFAULT_TIMEOUT_SECONDS = 300L;
     private static final long STATE_TIMEOUT_SECONDS = 15L;
+    static final int MAX_CONCURRENT_RESTORES = 4;
     static final int MAX_CACHED_REGION_STATES = 65_536;
     private static final Pattern MARKER_STATE = Pattern.compile("\\\"state\\\"\\s*:\\s*\\\"(REMOTE_ONLY|EVICTING|RESTORING)\\\"");
     private static final Object[] LOCKS = new Object[256];
+    private static final Semaphore RESTORE_PERMITS = new Semaphore(MAX_CONCURRENT_RESTORES);
     private static final BoundedRegionCache<RestoreRetryState> RETRIES = new BoundedRegionCache<>(MAX_CACHED_REGION_STATES);
     private static final BoundedRegionCache<String> REGION_STATES = new BoundedRegionCache<>(MAX_CACHED_REGION_STATES);
 
@@ -182,71 +185,93 @@ final class FiestaRegionRestorer {
                 if (localTerrain != null && !localTerrain.isRegularFile()) {
                     throw new IOException("Local terrain region is not a regular file: " + terrainRegion);
                 }
-                final Path command = configuredPath(COMMAND_PROPERTY, DEFAULT_COMMAND, true);
-                final Path config = configuredPath(CONFIG_PROPERTY, DEFAULT_CONFIG, false);
-                final long timeoutSeconds = timeoutSeconds();
-                final ProcessBuilder builder = new ProcessBuilder(
-                    command.toString(),
-                    "restore",
-                    "--config", config.toString(),
-                    "--dimension-key", dimensionKey,
-                    "--dimension-root", dimensionRoot.toString(),
-                    "--region-x", Integer.toString(regionX),
-                    "--region-z", Integer.toString(regionZ)
-                );
-                final Map<String, String> environment = builder.environment();
-                final String path = environment.getOrDefault("PATH", "/usr/local/bin:/usr/bin:/bin");
-                environment.clear();
-                environment.put("PATH", path);
-                environment.put("LANG", "C");
-                environment.put("FIESTA_WORLD_TIER_PAPER", "1");
-                builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-                builder.redirectError(ProcessBuilder.Redirect.INHERIT);
-
-                final Process process;
-                try {
-                    process = builder.start();
-                } catch (final IOException ex) {
-                    throw new IOException("Could not start the Fiesta world-tier restore command", ex);
+                if (!RESTORE_PERMITS.tryAcquire()) {
+                    throw new IOException("Concurrent Fiesta world-tier restores are at capacity");
                 }
-
                 try {
-                    if (!FiestaProcessTree.waitFor(process, timeoutSeconds, TimeUnit.SECONDS)) {
-                        throw new IOException("Fiesta world-tier restore timed out after " + timeoutSeconds + " seconds");
-                    }
-                } catch (final InterruptedException ex) {
-                    FiestaProcessTree.destroy(process);
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Interrupted while restoring a Fiesta world-tier region", ex);
-                }
-
-                final int exitCode = process.exitValue();
-                if (exitCode == RETRY_EXIT_CODE) {
-                    throw new FiestaWorldTierRestoreException(
-                        "Fiesta remote region storage is temporarily unavailable for " + regionName, null, true
+                    return restoreRemoteRegion(
+                        marker, dimensionRoot, dimensionKey, regionX, regionZ, regionName, terrainRegion, retry
                     );
+                } finally {
+                    RESTORE_PERMITS.release();
                 }
-                if (exitCode != 0) {
-                    throw new IOException("Fiesta world-tier restore failed with exit code " + exitCode);
-                }
-
-                if (markerAttributesOrNull(marker) != null) {
-                    throw new IOException("Fiesta world-tier restore command did not clear the marker after publishing local data");
-                }
-                final BasicFileAttributes attributes = attributesOrNull(terrainRegion);
-                if (attributes == null) {
-                    throw new IOException("Restore completed without publishing the expected terrain region " + regionName);
-                }
-                if (!attributes.isRegularFile()) {
-                    throw new IOException("Restored terrain region is not a regular file: " + regionName);
-                }
-                RETRIES.remove(marker, retry);
-                return true;
             } catch (final IOException | RuntimeException ex) {
                 retry.recordFailure();
                 throw new FiestaWorldTierRestoreException("Fiesta world-tier region recovery failed", ex, true);
             }
         }
+    }
+
+    private static boolean restoreRemoteRegion(
+        final Path marker,
+        final Path dimensionRoot,
+        final String dimensionKey,
+        final int regionX,
+        final int regionZ,
+        final String regionName,
+        final Path terrainRegion,
+        final RestoreRetryState retry
+    ) throws IOException {
+        final Path command = configuredPath(COMMAND_PROPERTY, DEFAULT_COMMAND, true);
+        final Path config = configuredPath(CONFIG_PROPERTY, DEFAULT_CONFIG, false);
+        final long timeoutSeconds = timeoutSeconds();
+        final ProcessBuilder builder = new ProcessBuilder(
+            command.toString(),
+            "restore",
+            "--config", config.toString(),
+            "--dimension-key", dimensionKey,
+            "--dimension-root", dimensionRoot.toString(),
+            "--region-x", Integer.toString(regionX),
+            "--region-z", Integer.toString(regionZ)
+        );
+        final Map<String, String> environment = builder.environment();
+        final String path = environment.getOrDefault("PATH", "/usr/local/bin:/usr/bin:/bin");
+        environment.clear();
+        environment.put("PATH", path);
+        environment.put("LANG", "C");
+        environment.put("FIESTA_WORLD_TIER_PAPER", "1");
+        builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.redirectError(ProcessBuilder.Redirect.INHERIT);
+
+        final Process process;
+        try {
+            process = builder.start();
+        } catch (final IOException ex) {
+            throw new IOException("Could not start the Fiesta world-tier restore command", ex);
+        }
+
+        try {
+            if (!FiestaProcessTree.waitFor(process, timeoutSeconds, TimeUnit.SECONDS)) {
+                throw new IOException("Fiesta world-tier restore timed out after " + timeoutSeconds + " seconds");
+            }
+        } catch (final InterruptedException ex) {
+            FiestaProcessTree.destroy(process);
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while restoring a Fiesta world-tier region", ex);
+        }
+
+        final int exitCode = process.exitValue();
+        if (exitCode == RETRY_EXIT_CODE) {
+            throw new FiestaWorldTierRestoreException(
+                "Fiesta remote region storage is temporarily unavailable for " + regionName, null, true
+            );
+        }
+        if (exitCode != 0) {
+            throw new IOException("Fiesta world-tier restore failed with exit code " + exitCode);
+        }
+
+        if (markerAttributesOrNull(marker) != null) {
+            throw new IOException("Fiesta world-tier restore command did not clear the marker after publishing local data");
+        }
+        final BasicFileAttributes attributes = attributesOrNull(terrainRegion);
+        if (attributes == null) {
+            throw new IOException("Restore completed without publishing the expected terrain region " + regionName);
+        }
+        if (!attributes.isRegularFile()) {
+            throw new IOException("Restored terrain region is not a regular file: " + regionName);
+        }
+        RETRIES.remove(marker, retry);
+        return true;
     }
 
     private static boolean localTerrainReady(final Path terrainRegion) throws IOException {
@@ -309,6 +334,20 @@ final class FiestaRegionRestorer {
         environment.put("LANG", "C");
         builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 
+        final boolean restoresRegion = "recover-region".equals(operation);
+        if (restoresRegion && !RESTORE_PERMITS.tryAcquire()) {
+            throw new IOException("Concurrent Fiesta world-tier restores are at capacity");
+        }
+        try {
+            return runJournalProcess(builder, timeoutSeconds);
+        } finally {
+            if (restoresRegion) {
+                RESTORE_PERMITS.release();
+            }
+        }
+    }
+
+    private static String runJournalProcess(final ProcessBuilder builder, final long timeoutSeconds) throws IOException {
         final Process process;
         try {
             process = builder.start();
