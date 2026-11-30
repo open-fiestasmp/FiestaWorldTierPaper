@@ -11,5 +11,5 @@ f7852b9a9cdc451f4f0f0bf5f44970f712d1ee58ad6e71e9dd559f45cb642f9b  paper-server/s
 523daf73356c4fa4751b51157f2f467ec700fb8ea0cfaf823456ae1500f92f21  paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionOffloader.java
 804bd564bab7fa05f4a7c7f66ddcea667f3f08280281a88388d4d7ff935bdaf4  paper-server/patches/features/0040-Retry-world-tier-restore-failures.patch
 c458a9a19fd04b60715f1d66c607d39db5c79122660adb1f4e3e44a1d63ea899  paper-server/patches/features/0041-Quiet-world-tier-restore-retries.patch
-f31cc646a2f63b6cab9e9070e193704f6955fa233e06cd132758fea97eb88ebc  paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionRestorer.java
+2758787b74a79b82b2e8f9bc345d6b4bb05158261d4e05cb71405798ccf8fd7d  paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionRestorer.java
 e888f3e87793f5f838dbb592238c4a48a5b1298cfa90d2cebd776bbaea2efcd0  paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaWorldTierRestoreException.java

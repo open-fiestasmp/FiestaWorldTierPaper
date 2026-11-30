@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.minecraft.server.FiestaProcessTree;
@@ -30,10 +32,14 @@ final class FiestaRegionRestorer {
     private static final String DEFAULT_CONFIG = "/etc/fiesta-world-tier/config.json";
     private static final long DEFAULT_TIMEOUT_SECONDS = 300L;
     private static final long STATE_TIMEOUT_SECONDS = 15L;
+    static final int MAX_CACHED_REGION_STATES = 65_536;
     private static final Pattern MARKER_STATE = Pattern.compile("\\\"state\\\"\\s*:\\s*\\\"(REMOTE_ONLY|EVICTING|RESTORING)\\\"");
     private static final Object[] LOCKS = new Object[256];
     private static final Map<Path, RestoreRetryState> RETRIES = new ConcurrentHashMap<>();
-    private static final Map<Path, String> REGION_STATES = new ConcurrentHashMap<>();
+    private static final AtomicLong REGION_STATE_CACHE_SEQUENCE = new AtomicLong();
+    private static final AtomicReferenceArray<RegionStateCacheEntry> REGION_STATE_CACHE =
+        new AtomicReferenceArray<>(MAX_CACHED_REGION_STATES);
+    private static final Map<Path, RegionStateCacheEntry> REGION_STATES = new ConcurrentHashMap<>();
 
     static {
         for (int i = 0; i < LOCKS.length; ++i) {
@@ -57,12 +63,13 @@ final class FiestaRegionRestorer {
             marker = markerPath(storageFolder, chunkX, chunkZ);
             if (markerAttributesOrNull(marker) == null) {
                 if (!worldTierConfigured()) {
-                    REGION_STATES.put(marker, "NO_MARKER");
+                    cacheRegionState(marker, "NO_MARKER");
                     return false;
                 }
                 final Path terrainRegion = terrainRegionPath(storageFolder, chunkX, chunkZ);
                 final BasicFileAttributes terrain = attributesOrNull(terrainRegion);
-                final String cachedState = REGION_STATES.get(marker);
+                final RegionStateCacheEntry cached = REGION_STATES.get(marker);
+                final String cachedState = cached == null ? null : cached.state;
                 if ("LOCAL".equals(cachedState) && terrain != null && terrain.isRegularFile()) {
                     return false;
                 }
@@ -70,13 +77,13 @@ final class FiestaRegionRestorer {
                     return false;
                 }
                 if (cachedState != null) {
-                    REGION_STATES.remove(marker, cachedState);
+                    REGION_STATES.remove(marker, cached);
                 }
                 final String state = runJournalCommand(
                     storageFolder, dimensionKey, chunkX, chunkZ, "region-state", STATE_TIMEOUT_SECONDS
                 );
                 if ("LOCAL".equals(state) || "UNTRACKED".equals(state)) {
-                    REGION_STATES.put(marker, state);
+                    cacheRegionState(marker, state);
                     return false;
                 }
                 return true;
@@ -96,7 +103,8 @@ final class FiestaRegionRestorer {
 
     static boolean needsRestoreNoIO(final Path storageFolder, final int chunkX, final int chunkZ) {
         try {
-            final String state = REGION_STATES.get(markerPath(storageFolder, chunkX, chunkZ));
+            final RegionStateCacheEntry cached = REGION_STATES.get(markerPath(storageFolder, chunkX, chunkZ));
+            final String state = cached == null ? null : cached.state;
             return worldTierConfigured() ? !"UNTRACKED".equals(state) : !"NO_MARKER".equals(state);
         } catch (final IOException | RuntimeException ignored) {
             return true;
@@ -162,7 +170,7 @@ final class FiestaRegionRestorer {
                     );
                     if ("UNTRACKED".equals(state)) {
                         RETRIES.remove(marker, retry);
-                        REGION_STATES.put(marker, state);
+                        cacheRegionState(marker, state);
                         return localTerrainReady(terrainRegion);
                     }
                     if (!"LOCAL".equals(state) || !localTerrainReady(terrainRegion)) {
@@ -273,6 +281,29 @@ final class FiestaRegionRestorer {
         return Boolean.parseBoolean(System.getProperty(JOURNAL_LOOKUP_PROPERTY, "false"));
     }
 
+    private static void cacheRegionState(final Path marker, final String state) {
+        final RegionStateCacheEntry existing = REGION_STATES.get(marker);
+        if (existing != null) {
+            existing.state = state;
+            return;
+        }
+
+        final RegionStateCacheEntry entry = new RegionStateCacheEntry(marker, state);
+        final RegionStateCacheEntry previous = REGION_STATES.putIfAbsent(marker, entry);
+        if (previous != null) {
+            previous.state = state;
+            return;
+        }
+
+        final int slot = (int) Math.floorMod(
+            REGION_STATE_CACHE_SEQUENCE.getAndIncrement(), MAX_CACHED_REGION_STATES
+        );
+        final RegionStateCacheEntry evicted = REGION_STATE_CACHE.getAndSet(slot, entry);
+        if (evicted != null) {
+            REGION_STATES.remove(evicted.marker, evicted);
+        }
+    }
+
     private static String runJournalCommand(
         final Path storageFolder,
         final String dimensionKey,
@@ -343,6 +374,16 @@ final class FiestaRegionRestorer {
             final long maximumDelay = Math.min(5_000L, 1_000L << (this.failures - 1));
             final long delay = ThreadLocalRandom.current().nextLong(maximumDelay * 3L / 4L, maximumDelay + 1L);
             this.nextAttemptNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delay);
+        }
+    }
+
+    private static final class RegionStateCacheEntry {
+        private final Path marker;
+        private volatile String state;
+
+        private RegionStateCacheEntry(final Path marker, final String state) {
+            this.marker = marker;
+            this.state = state;
         }
     }
 

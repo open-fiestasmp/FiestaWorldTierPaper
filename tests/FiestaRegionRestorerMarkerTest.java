@@ -87,6 +87,7 @@ public final class FiestaRegionRestorerMarkerTest {
             }
         }
         checkConcurrentRestore();
+        checkRegionStateCacheBounded();
         checkRestoreTimeoutKillsChildren();
         checkOffloadTimeoutKillsChildren();
         checkOffloadTimeoutValidationBeforeStart();
@@ -311,6 +312,28 @@ public final class FiestaRegionRestorerMarkerTest {
             restoreProperty("fiesta.worldTier.config", oldConfig);
             restoreProperty("fiesta.worldTier.journalLookupEnabled", oldLookup);
             clearJournalStateCache(regionDirectory);
+            try (var paths = Files.walk(dimension)) {
+                for (final Path path : paths.sorted((left, right) -> right.compareTo(left)).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+
+    private static void checkRegionStateCacheBounded() throws Exception {
+        final Path dimension = Files.createTempDirectory("fiesta-region-state-cache-");
+        final Path regionDirectory = Files.createDirectories(dimension.resolve("region"));
+        final String oldLookup = System.getProperty("fiesta.worldTier.journalLookupEnabled");
+        System.setProperty("fiesta.worldTier.journalLookupEnabled", "false");
+        try {
+            for (int regionX = 0; regionX <= FiestaRegionRestorer.MAX_CACHED_REGION_STATES; regionX++) {
+                check(!FiestaRegionRestorer.needsRestore(regionDirectory, "minecraft:overworld", regionX << 5, 0),
+                    "an unmarked region should remain available while filling the state cache");
+            }
+            check(FiestaRegionRestorer.needsRestoreNoIO(regionDirectory, 0, 0),
+                "the region-state cache should discard its oldest entry when its limit is exceeded");
+        } finally {
+            restoreProperty("fiesta.worldTier.journalLookupEnabled", oldLookup);
             try (var paths = Files.walk(dimension)) {
                 for (final Path path : paths.sorted((left, right) -> right.compareTo(left)).toList()) {
                     Files.deleteIfExists(path);
