@@ -95,10 +95,13 @@ restore cannot be mistaken for a complete bundle. Paper closes any cached
 region handle before invoking recovery, then opens a fresh handle only after
 full-bundle verification.
 
-When the marker is missing, the `region-state` command performs a read-only
-journal lookup. The `recover-region` command uses that state to restore a remote
-bundle, reject missing terrain recorded as local, or allow an untracked region
-to follow normal generation. A missing or unreadable journal fails closed.
+When the marker is missing, `region-state` checks the journal. For a `CACHED`
+region whose local bundle is present, it also resumes hash-guarded cleanup left
+unfinished by a restore crash. It removes the remote copy only when the local
+bundle still matches its manifest; on ambiguity it keeps the remote data. The
+`recover-region` command restores a remote bundle when local terrain is absent,
+rejects missing terrain recorded as local, or allows an untracked region to
+follow normal generation. A missing or unreadable journal fails closed.
 
 ## Scope and current safety boundary
 
