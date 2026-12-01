@@ -17,7 +17,9 @@ root=$(mktemp -d /tmp/fiesta-markerless-paper-XXXXXX)
 server_dir="$root/server"
 server_pid=
 keep_root=${FIESTA_TEST_KEEP_ROOT:-0}
+rich=${FIESTA_TEST_RICH:-0}
 case "$keep_root" in 0|1) ;; *) echo "FIESTA_TEST_KEEP_ROOT must be 0 or 1" >&2; exit 2 ;; esac
+case "$rich" in 0|1) ;; *) echo "FIESTA_TEST_RICH must be 0 or 1" >&2; exit 2 ;; esac
 
 cleanup() {
   local status=$?
@@ -60,23 +62,39 @@ enable-rcon=false
 EOF
 
 run_seed() {
+  local mode=$1
   (cd "$server_dir" && timeout --kill-after=5s 180s nice -n 19 java \
     -XX:ActiveProcessorCount=2 -Xms512M -Xmx1G \
-    -Dfiesta.test.mode=seed \
+    -Dfiesta.test.mode="$mode" \
     -Dfiesta.test.chunkX=320 -Dfiesta.test.chunkZ=320 \
     -Dfiesta.test.result="$root/seed-result.log" \
     -Dfiesta.test.keepAliveSeconds=0 \
     -jar server.jar nogui) > "$root/seed-server.log" 2>&1
 }
 
-run_seed
+run_seed seed
 grep -Eq 'FIESTA_TIER_E2E_SEEDED:[0-9]+ms' "$root/seed-server.log"
+if [[ "$rich" == 1 ]]; then
+  run_seed seed-rich
+  grep -Eq 'FIESTA_TIER_E2E_SEEDED_FULL_DATA:[0-9]+ms' "$root/seed-server.log"
+fi
 terrain="$server_dir/world/region/r.10.10.mca"
 marker="$server_dir/world/.world-tier/remote/r.10.10.json"
 test -s "$terrain"
 test ! -e "$marker"
-cp -- "$terrain" "$root/remote/r.10.10.mca"
-rm -- "$terrain"
+if [[ "$rich" == 1 ]]; then
+  bundle_members=(region/r.10.10.mca entities/r.10.10.mca poi/r.10.10.mca region/c.320.320.mcc)
+  test "$(stat -c %s "$server_dir/world/region/c.320.320.mcc")" -gt 1048576
+  touch "$root/rich"
+else
+  bundle_members=(region/r.10.10.mca)
+fi
+for member in "${bundle_members[@]}"; do
+  test -s "$server_dir/world/$member"
+  mkdir -p "$root/remote/$(dirname -- "$member")"
+  cp -- "$server_dir/world/$member" "$root/remote/$member"
+  rm -- "$server_dir/world/$member"
+done
 printf 'REMOTE\n' > "$root/state"
 printf '{}\n' > "$root/tier-test-config.json"
 chmod 600 "$root/tier-test-config.json"
@@ -118,7 +136,15 @@ case "$operation" in
     if [ "$region_x" != 10 ] || [ "$region_z" != 10 ] || [ "$(cat "$root/state")" != REMOTE ]; then
       exit 2
     fi
-    cp -- "$root/remote/r.$region_x.$region_z.mca" "$dimension_root/region/r.$region_x.$region_z.mca"
+    if [ -e "$root/rich" ]; then
+      members='region/r.10.10.mca entities/r.10.10.mca poi/r.10.10.mca region/c.320.320.mcc'
+    else
+      members='region/r.10.10.mca'
+    fi
+    for member in $members; do
+      mkdir -p "$dimension_root/$(dirname -- "$member")"
+      cp -- "$root/remote/$member" "$dimension_root/$member"
+    done
     printf 'LOCAL\n' > "$root/state"
     printf 'LOCAL\n'
     ;;
@@ -129,9 +155,14 @@ esac
 EOF
 chmod 700 "$root/restore-command.sh"
 
+outage_mode=outage
+if [[ "$rich" == 1 ]]; then
+  outage_mode=outage-rich
+fi
+
 (cd "$server_dir" && exec setsid timeout --kill-after=5s 150s nice -n 19 java \
   -XX:ActiveProcessorCount=2 -Xms512M -Xmx1G \
-  -Dfiesta.test.mode=outage \
+  -Dfiesta.test.mode="$outage_mode" \
   -Dfiesta.test.chunkX=320 -Dfiesta.test.chunkZ=320 \
   -Dfiesta.test.localChunkX=128 -Dfiesta.test.localChunkZ=128 \
   -Dfiesta.test.result="$root/outage-result.log" \
@@ -153,7 +184,9 @@ for _ in $(seq 1 450); do
   sleep 0.2
 done
 test -f "$root/outage-ready"
-test ! -e "$terrain"
+for member in "${bundle_members[@]}"; do
+  test ! -e "$server_dir/world/$member"
+done
 test ! -e "$marker"
 test "$(cat "$root/state")" = REMOTE
 
@@ -164,13 +197,17 @@ for _ in $(seq 1 150); do
     echo "Paper exited while markerless restore was unavailable" >&2
     exit 1
   fi
-  test ! -e "$terrain"
+  for member in "${bundle_members[@]}"; do
+    test ! -e "$server_dir/world/$member"
+  done
   test ! -e "$marker"
   sleep 0.2
 done
 attempts=$(wc -l < "$root/attempts")
 test "$attempts" -ge 2
-test ! -e "$terrain"
+for member in "${bundle_members[@]}"; do
+  test ! -e "$server_dir/world/$member"
+done
 test ! -e "$marker"
 test "$(cat "$root/state")" = REMOTE
 touch "$root/allow-restore"
@@ -182,9 +219,19 @@ set -e
 server_pid=
 test "$result" -eq 0
 grep -Fq 'OUTAGE_SERVER_ALIVE_AND_LOCAL_CHUNK_LOADED' "$root/outage-result.log"
-grep -Eq 'OUTAGE_RECOVERED:[0-9]+ms' "$root/outage-result.log"
-test -s "$terrain"
+if [[ "$rich" == 1 ]]; then
+  grep -Eq 'OUTAGE_FULL_DATA_RECOVERED:[0-9]+ms' "$root/outage-result.log"
+else
+  grep -Eq 'OUTAGE_RECOVERED:[0-9]+ms' "$root/outage-result.log"
+fi
+for member in "${bundle_members[@]}"; do
+  test -s "$server_dir/world/$member"
+done
 test ! -e "$marker"
 test "$(cat "$root/state")" = LOCAL
 
-printf 'Markerless recovery passed after %s failed attempts; Paper stayed up and loaded the saved block.\n' "$attempts"
+if [[ "$rich" == 1 ]]; then
+  printf 'Full-data markerless recovery passed after %s failed attempts.\n' "$attempts"
+else
+  printf 'Markerless recovery passed after %s failed attempts; Paper stayed up and loaded the saved block.\n' "$attempts"
+fi

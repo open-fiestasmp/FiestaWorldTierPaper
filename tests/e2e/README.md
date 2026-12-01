@@ -172,6 +172,10 @@ restore test then removes the local bundle, leaves a `REMOTE_ONLY` marker, and
 uses a hash-checking fixture command to publish all four bundle members again.
 `verify-rich` loads the chunk through Paper and checks the gold block, entity,
 lectern, barrel payload, entity and POI region files, and the oversized sidecar.
+Paper CI runs this fixture through a markerless restore outage as well: all four
+files are absent during retries, an unrelated saved chunk must still load, and
+Paper verifies the restored entity, POI, barrel payload, and sidecar. This uses
+a local fixture, not Luna storage or a player's connection.
 
 On 2026-11-24, the fixture produced a 1,787,248-byte `.mcc` file containing the
 chunk at `320,320`; its decompressed NBT was 1,891,278 bytes. The Paper restore

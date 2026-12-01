@@ -116,6 +116,7 @@ public final class FiestaTierE2E extends JavaPlugin {
             final int chunkX = Integer.getInteger("fiesta.test.chunkX", 0);
             final int chunkZ = Integer.getInteger("fiesta.test.chunkZ", 0);
             if (!(mode.equals("seed") || mode.equals("verify") || mode.equals("outage")
+                || mode.equals("outage-rich")
                 || mode.equals("seed-rich") || mode.equals("verify-rich")
                 || mode.equals("seed-entity-rich") || mode.equals("verify-entity-rich"))) {
                 throw new IllegalArgumentException("unsupported test mode");
@@ -133,7 +134,7 @@ public final class FiestaTierE2E extends JavaPlugin {
                     mode, world, chunkX, chunkZ, chunk, failure, chunkLoadMillis
                 ));
             });
-            if (mode.equals("outage")) {
+            if (mode.equals("outage") || mode.equals("outage-rich")) {
                 final String readyPath = System.getProperty("fiesta.test.restoreAvailable");
                 if (readyPath == null || readyPath.isBlank()) {
                     throw new IllegalArgumentException("outage mode requires fiesta.test.restoreAvailable");
@@ -244,11 +245,14 @@ public final class FiestaTierE2E extends JavaPlugin {
                     verifyEntitySidecar(world, chunk, chunkX, chunkZ);
                     report("VERIFIED_ENTITY_SIDECAR:" + chunkLoadMillis + "ms");
                 }
-                case "outage" -> {
-                    if (actual != Material.GOLD_BLOCK) {
+                case "outage", "outage-rich" -> {
+                    if (mode.equals("outage-rich")) {
+                        verifyRichRegion(world, chunk, chunkX, chunkZ, actual);
+                    } else if (actual != Material.GOLD_BLOCK) {
                         throw new IllegalStateException("expected GOLD_BLOCK after the outage, found " + actual);
                     }
-                    report("OUTAGE_RECOVERED:" + chunkLoadMillis + "ms");
+                    report((mode.equals("outage-rich")
+                        ? "OUTAGE_FULL_DATA_RECOVERED:" : "OUTAGE_RECOVERED:") + chunkLoadMillis + "ms");
                     Bukkit.getScheduler().runTaskLater(this, Bukkit::shutdown, 300L);
                     deferredShutdown = true;
                 }
