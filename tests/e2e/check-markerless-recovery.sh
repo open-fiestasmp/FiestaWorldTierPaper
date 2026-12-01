@@ -22,10 +22,29 @@ case "$keep_root" in 0|1) ;; *) echo "FIESTA_TEST_KEEP_ROOT must be 0 or 1" >&2;
 case "$rich" in 0|1) ;; *) echo "FIESTA_TEST_RICH must be 0 or 1" >&2; exit 2 ;; esac
 crash_restart=${FIESTA_TEST_CRASH_RESTART:-0}
 case "$crash_restart" in 0|1) ;; *) echo "FIESTA_TEST_CRASH_RESTART must be 0 or 1" >&2; exit 2 ;; esac
+failure_exit_code=${FIESTA_TEST_FAILURE_EXIT_CODE:-75}
+case "$failure_exit_code" in 1|75) ;; *) echo "FIESTA_TEST_FAILURE_EXIT_CODE must be 1 or 75" >&2; exit 2 ;; esac
+permanent_window=${FIESTA_TEST_PERMANENT_WINDOW_SECONDS:-0}
+case "$permanent_window" in
+  0) ;;
+  ''|*[!0-9]*) echo "FIESTA_TEST_PERMANENT_WINDOW_SECONDS must be 0 or an integer from 15 to 45" >&2; exit 2 ;;
+  *)
+    permanent_window=$((10#$permanent_window))
+    if (( permanent_window < 15 || permanent_window > 45 )); then
+      echo "FIESTA_TEST_PERMANENT_WINDOW_SECONDS must be 0 or an integer from 15 to 45" >&2
+      exit 2
+    fi
+    ;;
+esac
 if [[ "$crash_restart" == 1 && "$rich" != 1 ]]; then
   echo "FIESTA_TEST_CRASH_RESTART requires FIESTA_TEST_RICH=1" >&2
   exit 2
 fi
+if [[ "$crash_restart" == 1 && "$permanent_window" != 0 ]]; then
+  echo "FIESTA_TEST_PERMANENT_WINDOW_SECONDS cannot be combined with FIESTA_TEST_CRASH_RESTART" >&2
+  exit 2
+fi
+export FIESTA_TEST_FAILURE_EXIT_CODE="$failure_exit_code"
 
 cleanup() {
   local status=$?
@@ -137,7 +156,7 @@ case "$operation" in
   recover-region)
     printf 'recover-region %s %s\n' "$region_x" "$region_z" >> "$root/attempts"
     if [ ! -e "$root/allow-restore" ]; then
-      exit 75
+      exit "${FIESTA_TEST_FAILURE_EXIT_CODE:-75}"
     fi
     if [ "$region_x" != 10 ] || [ "$region_z" != 10 ] || [ "$(cat "$root/state")" != REMOTE ]; then
       exit 2
@@ -220,6 +239,28 @@ for _ in $(seq 1 150); do
 done
 attempts=$(wc -l < "$root/attempts")
 test "$attempts" -ge 2
+if (( permanent_window > 0 )); then
+  end=$((SECONDS + permanent_window))
+  while (( SECONDS < end )); do
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      echo "Paper exited while the restore kept failing" >&2
+      exit 1
+    fi
+    for member in "${bundle_members[@]}"; do
+      test ! -e "$server_dir/world/$member"
+    done
+    test ! -e "$marker"
+    test "$(cat "$root/state")" = REMOTE
+    sleep 0.2
+  done
+  attempts=$(wc -l < "$root/attempts")
+  if [[ "$attempts" -lt 3 || "$attempts" -gt 8 ]]; then
+    echo "expected 3 to 8 backoff-limited attempts during the permanent failure, found $attempts" >&2
+    exit 1
+  fi
+  grep -Fq 'OUTAGE_SERVER_ALIVE_AND_LOCAL_CHUNK_LOADED' "$root/outage-result.log"
+  grep -Fq 'retrying in' "$root/outage-server.log"
+fi
 if [[ "$crash_restart" == 1 ]]; then
   if [[ "$attempts" -gt 6 ]]; then
     echo "too many restore attempts before simulated crash: $attempts" >&2
@@ -290,7 +331,10 @@ if [[ "$crash_restart" == 1 ]]; then
     "$attempts" "$attempts_after_restart"
 fi
 
-if [[ "$rich" == 1 ]]; then
+if (( permanent_window > 0 )); then
+  printf 'Permanent restore failure stayed pending for %s seconds after %s failed attempts, then recovered.\n' \
+    "$permanent_window" "$attempts"
+elif [[ "$rich" == 1 ]]; then
   printf 'Full-data markerless recovery passed after %s failed attempts.\n' "$attempts"
 else
   printf 'Markerless recovery passed after %s failed attempts; Paper stayed up and loaded the saved block.\n' "$attempts"
