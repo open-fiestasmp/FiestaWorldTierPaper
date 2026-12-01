@@ -69,9 +69,21 @@ jobs:
         working-directory: paper
         run: ./gradlew createMojmapBundlerJar
       - name: Build disposable restore probe plugin
-        env:
-          PAPER_TEST_CLASSPATH: ${{ github.workspace }}/paper/paper-api/build/libs/paper-api-1.21.11-R0.1-SNAPSHOT.jar
-        run: tests/e2e/build.sh
+        run: |
+          paper_api="$GITHUB_WORKSPACE/paper/paper-api/build/libs/paper-api-1.21.11-R0.1-SNAPSHOT.jar"
+          test -f "$paper_api"
+          cat > "$RUNNER_TEMP/paper-classpath.init.gradle" <<'EOF'
+          gradle.projectsEvaluated {
+            def apiProject = gradle.rootProject.findProject(":paper-api")
+            apiProject.tasks.register("printFiestaTestClasspath") {
+              doLast { println(apiProject.sourceSets.main.compileClasspath.asPath) }
+            }
+          }
+          EOF
+          paper_dependencies=$(./paper/gradlew -p paper --no-configuration-cache -q \
+            -I "$RUNNER_TEMP/paper-classpath.init.gradle" :paper-api:printFiestaTestClasspath)
+          test -n "$paper_dependencies"
+          PAPER_TEST_CLASSPATH="$paper_api:$paper_dependencies" tests/e2e/build.sh
       - name: Verify Paper survives an unavailable region and recovers it
         env:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
