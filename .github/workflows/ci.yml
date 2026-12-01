@@ -68,3 +68,12 @@ jobs:
       - name: Build Paper bundler jar
         working-directory: paper
         run: ./gradlew createMojmapBundlerJar
+      - name: Build disposable restore probe plugin
+        env:
+          PAPER_TEST_CLASSPATH: ${{ github.workspace }}/paper/paper-api/build/libs/paper-api-1.21.11-R0.1-SNAPSHOT.jar
+        run: tests/e2e/build.sh
+      - name: Verify Paper survives an unavailable region and recovers it
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+        run: tests/e2e/check-markerless-recovery.sh
