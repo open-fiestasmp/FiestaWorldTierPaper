@@ -72,6 +72,13 @@ terrain region appeared. This checks that a permanent restore failure does
 not stop Paper or stall unrelated local chunk I/O; it does not measure
 player-facing behavior.
 
+GitHub Actions also runs the restore scenario with the offline Minecraft
+protocol client in `client/probe.js`. The client joins while the marked region
+is unavailable, stays connected through the retry window, and must receive the
+target chunk after the fixture restores it. Paper checks the saved gold block
+before shutting down. This exercises the player connection and chunk packet on
+loopback; it does not measure latency from a player's network or the Luna route.
+
 On 2026-11-26, I reran both cases on the compiled Paper 1.21.11 candidate
 built from Paper base `c5eb079` with patches 0034–0041. The permanent-failure
 fixture returned exit code `1` for 22 seconds. Paper stayed up, loaded the
@@ -326,6 +333,10 @@ FIESTA_TEST_USERNAME=TierProbeFresh node tests/e2e/client/probe.js /tmp/test/cli
 Use a fresh `FIESTA_TEST_USERNAME` each time. The probe connects to loopback
 port 25671 by default; set `FIESTA_TEST_HOST` and `FIESTA_TEST_PORT` for another
 disposable endpoint. It records the first chunk and target chunk packet times.
+Set `FIESTA_TEST_CLIENT=1` when running
+`check-markerless-recovery.sh` to start the disposable Paper server on the
+client port, run this probe during the injected restore outage, and require the
+target chunk packet before the test passes.
 
 One disposable Oracle Paper run restored a marked bundle from Luna over SFTP.
 Paper loaded the target chunk 4.579 seconds after the join-triggered teleport;

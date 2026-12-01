@@ -103,3 +103,11 @@ jobs:
           FIESTA_TEST_RICH: '1'
           FIESTA_TEST_CRASH_RESTART: '1'
         run: tests/e2e/check-markerless-recovery.sh
+      - name: Install the loopback Minecraft client
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/e2e/client
+      - name: Verify a client receives the restored cold chunk
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+          FIESTA_TEST_CLIENT: '1'
+        run: tests/e2e/check-markerless-recovery.sh

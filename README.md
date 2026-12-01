@@ -347,9 +347,9 @@ succeeded.
 
 Production eviction remains disabled, and the current production worlds have
 zero `REMOTE_ONLY` markers. The tests cover specific injected and disposable
-failure paths; they do not prove every crash boundary, quota or full-disk
-behavior, concurrent production load, or acceptable player-facing cold-load
-latency.
+failure paths, including a loopback client receiving a restored chunk; they do
+not prove every crash boundary, quota or full-disk behavior, concurrent
+production load, or acceptable cold-load latency over a player's network.
 
 ## License
 

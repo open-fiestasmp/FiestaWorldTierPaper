@@ -13,13 +13,24 @@ done
 
 server_jar=$(realpath -e -- "$SERVER_JAR")
 plugin_jar=$(realpath -e -- "$PLUGIN_JAR")
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 root=$(mktemp -d /tmp/fiesta-markerless-paper-XXXXXX)
 server_dir="$root/server"
 server_pid=
+client_pid=
 keep_root=${FIESTA_TEST_KEEP_ROOT:-0}
 rich=${FIESTA_TEST_RICH:-0}
 case "$keep_root" in 0|1) ;; *) echo "FIESTA_TEST_KEEP_ROOT must be 0 or 1" >&2; exit 2 ;; esac
 case "$rich" in 0|1) ;; *) echo "FIESTA_TEST_RICH must be 0 or 1" >&2; exit 2 ;; esac
+client_mode=${FIESTA_TEST_CLIENT:-0}
+case "$client_mode" in 0|1) ;; *) echo "FIESTA_TEST_CLIENT must be 0 or 1" >&2; exit 2 ;; esac
+client_port=${FIESTA_TEST_PORT:-25671}
+case "$client_port" in ''|*[!0-9]*) echo "FIESTA_TEST_PORT must be a TCP port number" >&2; exit 2 ;; esac
+client_port=$((10#$client_port))
+if (( client_port < 1024 || client_port > 65535 )); then
+  echo "FIESTA_TEST_PORT must be between 1024 and 65535" >&2
+  exit 2
+fi
 crash_restart=${FIESTA_TEST_CRASH_RESTART:-0}
 case "$crash_restart" in 0|1) ;; *) echo "FIESTA_TEST_CRASH_RESTART must be 0 or 1" >&2; exit 2 ;; esac
 failure_exit_code=${FIESTA_TEST_FAILURE_EXIT_CODE:-75}
@@ -44,11 +55,23 @@ if [[ "$crash_restart" == 1 && "$permanent_window" != 0 ]]; then
   echo "FIESTA_TEST_PERMANENT_WINDOW_SECONDS cannot be combined with FIESTA_TEST_CRASH_RESTART" >&2
   exit 2
 fi
+if [[ "$client_mode" == 1 && "$crash_restart" == 1 ]]; then
+  echo "FIESTA_TEST_CLIENT cannot be combined with FIESTA_TEST_CRASH_RESTART" >&2
+  exit 2
+fi
+if [[ "$client_mode" == 1 && ( ! -f "$repo_root/tests/e2e/client/probe.js" || ! -d "$repo_root/tests/e2e/client/node_modules/minecraft-protocol" ) ]]; then
+  echo "FIESTA_TEST_CLIENT requires the tests/e2e/client dependencies" >&2
+  exit 2
+fi
 export FIESTA_TEST_FAILURE_EXIT_CODE="$failure_exit_code"
 
 cleanup() {
   local status=$?
   trap - EXIT HUP INT TERM
+  if [[ -n "$client_pid" ]] && kill -0 "$client_pid" 2>/dev/null; then
+    kill -TERM "$client_pid" 2>/dev/null || true
+    wait "$client_pid" 2>/dev/null || true
+  fi
   if [[ -n "$server_pid" ]] && kill -0 "$server_pid" 2>/dev/null; then
     kill -TERM -- "-$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
@@ -65,12 +88,16 @@ trap cleanup EXIT HUP INT TERM
 mkdir -p "$server_dir/plugins" "$root/remote"
 cp -- "$server_jar" "$server_dir/server.jar"
 cp -- "$plugin_jar" "$server_dir/plugins/FiestaTierE2E.jar"
+server_port=0
+if [[ "$client_mode" == 1 ]]; then
+  server_port=$client_port
+fi
 cat > "$server_dir/eula.txt" <<'EOF'
 eula=true
 EOF
-cat > "$server_dir/server.properties" <<'EOF'
+cat > "$server_dir/server.properties" <<EOF
 server-ip=127.0.0.1
-server-port=0
+server-port=$server_port
 online-mode=false
 level-name=world
 level-seed=20261125
@@ -224,6 +251,27 @@ wait_for_outage_gate() {
 start_outage_server "$root/outage-server.log"
 wait_for_outage_gate "$root/outage-server.log"
 
+if [[ "$client_mode" == 1 ]]; then
+  (
+    cd "$repo_root/tests/e2e/client"
+    FIESTA_TEST_HOST=127.0.0.1 \
+      FIESTA_TEST_PORT="$client_port" \
+      FIESTA_TEST_USERNAME="TierProbe$RANDOM" \
+      node probe.js "$root/client-ready" "$root/client-results.log"
+  ) > "$root/client-process.log" 2>&1 &
+  client_pid=$!
+  for _ in $(seq 1 150); do
+    [[ -f "$root/client-ready" ]] && break
+    if ! kill -0 "$client_pid" 2>/dev/null; then
+      cat "$root/client-process.log" >&2
+      echo "loopback client exited before login" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
+  test -f "$root/client-ready"
+fi
+
 for _ in $(seq 1 150); do
   attempts=$(wc -l < "$root/attempts")
   [[ "$attempts" -ge 2 ]] && break
@@ -239,6 +287,15 @@ for _ in $(seq 1 150); do
 done
 attempts=$(wc -l < "$root/attempts")
 test "$attempts" -ge 2
+if [[ "$client_mode" == 1 ]] && ! kill -0 "$client_pid" 2>/dev/null; then
+  cat "$root/client-process.log" "$root/client-results.log" >&2
+  echo "loopback client disconnected while the marked chunk was unavailable" >&2
+  exit 1
+fi
+if [[ "$client_mode" == 1 ]] && grep -Eq 'TARGET_CHUNK_PACKET:.*:320,320' "$root/client-results.log"; then
+  echo "loopback client received the target chunk before the restore was allowed" >&2
+  exit 1
+fi
 if (( permanent_window > 0 )); then
   end=$((SECONDS + permanent_window))
   while (( SECONDS < end )); do
@@ -325,6 +382,25 @@ for member in "${bundle_members[@]}"; do
 done
 test ! -e "$marker"
 test "$(cat "$root/state")" = LOCAL
+
+if [[ "$client_mode" == 1 ]]; then
+  set +e
+  wait "$client_pid"
+  client_status=$?
+  set -e
+  client_pid=
+  if [[ "$client_status" -ne 0 ]] || ! grep -Eq 'TARGET_CHUNK_PACKET:.*:320,320' "$root/client-results.log"; then
+    cat "$root/client-process.log" "$root/client-results.log" >&2
+    echo "loopback client did not receive the restored target chunk" >&2
+    exit 1
+  fi
+  if grep -Fq 'CLIENT_TIMEOUT_WAITING_FOR_TARGET_CHUNK' "$root/client-results.log"; then
+    echo "loopback client timed out before receiving the restored target chunk" >&2
+    exit 1
+  fi
+  printf 'Loopback client received the restored target chunk: %s\n' \
+    "$(grep -E 'TARGET_CHUNK_PACKET:.*:320,320' "$root/client-results.log" | tail -1)"
+fi
 
 if [[ "$crash_restart" == 1 ]]; then
   printf 'Paper crash and restart recovered the complete rich region (%s attempts before crash, %s total).\n' \
