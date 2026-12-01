@@ -268,6 +268,13 @@ process stop after partial terrain publication; it does not cover a crash at
 every individual file-publication step, Luna SFTP recovery, or player latency.
 It used disposable files under `/tmp` and did not touch Fiesta's live world.
 
+The current Paper CI run also kills a disposable server during a rich-region
+restore outage, restarts it with the complete bundle still remote, and verifies
+that the new process retries the restore and recovers terrain, entity, POI,
+barrel data, and the oversized sidecar. This is a process-crash fixture with a
+local store; it does not simulate host power loss, a Luna outage, or
+player-facing latency.
+
 ## Run it
 
 Build the plugin against the Paper API matching the patched server, put its JAR

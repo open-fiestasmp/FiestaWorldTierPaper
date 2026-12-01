@@ -20,6 +20,12 @@ keep_root=${FIESTA_TEST_KEEP_ROOT:-0}
 rich=${FIESTA_TEST_RICH:-0}
 case "$keep_root" in 0|1) ;; *) echo "FIESTA_TEST_KEEP_ROOT must be 0 or 1" >&2; exit 2 ;; esac
 case "$rich" in 0|1) ;; *) echo "FIESTA_TEST_RICH must be 0 or 1" >&2; exit 2 ;; esac
+crash_restart=${FIESTA_TEST_CRASH_RESTART:-0}
+case "$crash_restart" in 0|1) ;; *) echo "FIESTA_TEST_CRASH_RESTART must be 0 or 1" >&2; exit 2 ;; esac
+if [[ "$crash_restart" == 1 && "$rich" != 1 ]]; then
+  echo "FIESTA_TEST_CRASH_RESTART requires FIESTA_TEST_RICH=1" >&2
+  exit 2
+fi
 
 cleanup() {
   local status=$?
@@ -160,35 +166,44 @@ if [[ "$rich" == 1 ]]; then
   outage_mode=outage-rich
 fi
 
-(cd "$server_dir" && exec setsid timeout --kill-after=5s 150s nice -n 19 java \
-  -XX:ActiveProcessorCount=2 -Xms512M -Xmx1G \
-  -Dfiesta.test.mode="$outage_mode" \
-  -Dfiesta.test.chunkX=320 -Dfiesta.test.chunkZ=320 \
-  -Dfiesta.test.localChunkX=128 -Dfiesta.test.localChunkZ=128 \
-  -Dfiesta.test.result="$root/outage-result.log" \
-  -Dfiesta.test.restoreAvailable="$root/outage-ready" \
-  -Dfiesta.test.outageMillis=5000 \
-  -Dfiesta.worldTier.command="$root/restore-command.sh" \
-  -Dfiesta.worldTier.config="$root/tier-test-config.json" \
-  -Dfiesta.worldTier.journalLookupEnabled=true \
-  -Dfiesta.worldTier.restoreTimeoutSeconds=60 \
-  -jar server.jar nogui) > "$root/outage-server.log" 2>&1 &
-server_pid=$!
+start_outage_server() {
+  local server_log=$1
+  (cd "$server_dir" && exec setsid timeout --kill-after=5s 150s nice -n 19 java \
+    -XX:ActiveProcessorCount=2 -Xms512M -Xmx1G \
+    -Dfiesta.test.mode="$outage_mode" \
+    -Dfiesta.test.chunkX=320 -Dfiesta.test.chunkZ=320 \
+    -Dfiesta.test.localChunkX=128 -Dfiesta.test.localChunkZ=128 \
+    -Dfiesta.test.result="$root/outage-result.log" \
+    -Dfiesta.test.restoreAvailable="$root/outage-ready" \
+    -Dfiesta.test.outageMillis=5000 \
+    -Dfiesta.worldTier.command="$root/restore-command.sh" \
+    -Dfiesta.worldTier.config="$root/tier-test-config.json" \
+    -Dfiesta.worldTier.journalLookupEnabled=true \
+    -Dfiesta.worldTier.restoreTimeoutSeconds=60 \
+    -jar server.jar nogui) > "$server_log" 2>&1 &
+  server_pid=$!
+}
 
-for _ in $(seq 1 450); do
-  [[ -f "$root/outage-ready" ]] && break
-  if ! kill -0 "$server_pid" 2>/dev/null; then
-    echo "Paper exited before the outage gate" >&2
-    exit 1
-  fi
-  sleep 0.2
-done
-test -f "$root/outage-ready"
-for member in "${bundle_members[@]}"; do
-  test ! -e "$server_dir/world/$member"
-done
-test ! -e "$marker"
-test "$(cat "$root/state")" = REMOTE
+wait_for_outage_gate() {
+  local server_log=$1
+  for _ in $(seq 1 450); do
+    [[ -f "$root/outage-ready" ]] && break
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      echo "Paper exited before the outage gate; see $server_log" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
+  test -f "$root/outage-ready"
+  for member in "${bundle_members[@]}"; do
+    test ! -e "$server_dir/world/$member"
+  done
+  test ! -e "$marker"
+  test "$(cat "$root/state")" = REMOTE
+}
+
+start_outage_server "$root/outage-server.log"
+wait_for_outage_gate "$root/outage-server.log"
 
 for _ in $(seq 1 150); do
   attempts=$(wc -l < "$root/attempts")
@@ -205,6 +220,46 @@ for _ in $(seq 1 150); do
 done
 attempts=$(wc -l < "$root/attempts")
 test "$attempts" -ge 2
+if [[ "$crash_restart" == 1 ]]; then
+  if [[ "$attempts" -gt 6 ]]; then
+    echo "too many restore attempts before simulated crash: $attempts" >&2
+    exit 1
+  fi
+  kill -KILL -- "-$server_pid"
+  set +e
+  wait "$server_pid"
+  crash_status=$?
+  set -e
+  server_pid=
+  test "$crash_status" -eq 137
+  for member in "${bundle_members[@]}"; do
+    test ! -e "$server_dir/world/$member"
+  done
+  test ! -e "$marker"
+  test "$(cat "$root/state")" = REMOTE
+  rm -- "$root/outage-ready"
+
+  start_outage_server "$root/outage-server-restart.log"
+  wait_for_outage_gate "$root/outage-server-restart.log"
+  for _ in $(seq 1 150); do
+    attempts_after_restart=$(wc -l < "$root/attempts")
+    [[ "$attempts_after_restart" -gt "$attempts" ]] && break
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      echo "Paper exited before retrying the restore after restart" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
+  attempts_after_restart=$(wc -l < "$root/attempts")
+  if [[ "$attempts_after_restart" -le "$attempts" ]]; then
+    echo "the restore helper was not retried after Paper restarted" >&2
+    exit 1
+  fi
+  if [[ "$((attempts_after_restart - attempts))" -gt 6 ]]; then
+    echo "too many restore attempts after restart: $((attempts_after_restart - attempts))" >&2
+    exit 1
+  fi
+fi
 for member in "${bundle_members[@]}"; do
   test ! -e "$server_dir/world/$member"
 done
@@ -229,6 +284,11 @@ for member in "${bundle_members[@]}"; do
 done
 test ! -e "$marker"
 test "$(cat "$root/state")" = LOCAL
+
+if [[ "$crash_restart" == 1 ]]; then
+  printf 'Paper crash and restart recovered the complete rich region (%s attempts before crash, %s total).\n' \
+    "$attempts" "$attempts_after_restart"
+fi
 
 if [[ "$rich" == 1 ]]; then
   printf 'Full-data markerless recovery passed after %s failed attempts.\n' "$attempts"
