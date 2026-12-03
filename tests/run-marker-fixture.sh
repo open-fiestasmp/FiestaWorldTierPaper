@@ -7,6 +7,7 @@ trap 'rm -rf "$fixture_classes"' EXIT HUP INT TERM
 
 javac --release 21 -d "$fixture_classes" \
   "$repo_root/paper-server/src/main/java/net/minecraft/server/FiestaProcessTree.java" \
+  "$repo_root/paper-server/src/main/java/net/minecraft/server/FiestaChunkyActivityGuard.java" \
   "$repo_root/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaWorldTierRestoreException.java" \
   "$repo_root/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionRestorer.java" \
   "$repo_root/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionOffloader.java" \
@@ -15,8 +16,10 @@ javac --release 21 -d "$fixture_classes" \
   "$repo_root/tests/FiestaRegionLeaseManagerTest.java" \
   "$repo_root/tests/FiestaRegionAccessTrackerTest.java" \
   "$repo_root/tests/FiestaProcessTreeTest.java" \
+  "$repo_root/tests/FiestaChunkyActivityGuardTest.java" \
   "$repo_root/tests/FiestaRegionRestorerMarkerTest.java"
 java -cp "$fixture_classes" FiestaRegionLeaseManagerTest
 java -cp "$fixture_classes" FiestaRegionAccessTrackerTest
 java -cp "$fixture_classes" net.minecraft.server.FiestaProcessTreeTest
+java -cp "$fixture_classes" net.minecraft.server.FiestaChunkyActivityGuardTest
 java -cp "$fixture_classes" net.minecraft.world.level.chunk.storage.FiestaRegionRestorerMarkerTest

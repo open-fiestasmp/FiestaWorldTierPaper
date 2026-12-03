@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import org.bukkit.Bukkit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -68,6 +69,10 @@ public final class FiestaWorldTierScheduler {
         // Keep file scanning and the Luna quota probe off Paper's server thread.
         // The offload API rechecks loaded chunks and tickets under its lease.
         if (!ALLOW_ONLINE && server.getPlayerList().getPlayerCount() != 0) {
+            ACTIVE.set(false);
+            return;
+        }
+        if (!chunkyIsIdle()) {
             ACTIVE.set(false);
             return;
         }
@@ -180,6 +185,10 @@ public final class FiestaWorldTierScheduler {
             ACTIVE.set(false);
             return;
         }
+        if (!chunkyIsIdle()) {
+            ACTIVE.set(false);
+            return;
+        }
         final Selection selection = selections.get(index);
         final ServerLevel world = switch (selection.dimension()) {
             case "overworld" -> server.getLevel(Level.OVERWORLD);
@@ -223,6 +232,17 @@ public final class FiestaWorldTierScheduler {
             ACTIVE.set(false);
             LOGGER.warn("Could not return Fiesta world-tier task to the server thread", ex);
         }
+    }
+
+    private static boolean chunkyIsIdle() {
+        final FiestaChunkyActivityGuard.Status status = FiestaChunkyActivityGuard.check(
+            Bukkit.getPluginManager().getPlugin("Chunky")
+        );
+        if (status == FiestaChunkyActivityGuard.Status.IDLE) {
+            return true;
+        }
+        LOGGER.info("Fiesta world-tier scheduler paused because Chunky is {}", status.name().toLowerCase());
+        return false;
     }
 
     private static Path configuredPath(final String property, final String defaultValue, final boolean executable)

@@ -113,9 +113,11 @@ cancel eviction and preserve its local files. The opt-in scheduler in patch
 `0039` is disabled unless its target and interval system properties are set;
 it defaults to idle-only mode. With
 `fiesta.worldTier.schedulerAllowOnline=true`, it can try up to eight cold
-regions while other areas remain active. Paper rejects loaded or ticketed
-regions and access-tracking failures disable offload. On a disposable Paper
-server, the scheduler's tick dispatch and invocation of the staged API were
+regions while other areas remain active. It checks Chunky's generation and
+trim task maps before planning and again before each attempt. Active tasks or
+an unreadable task state stop that scheduler pass. Paper rejects loaded or
+ticketed regions and access-tracking failures disable offload. On a disposable
+Paper server, the scheduler's tick dispatch and invocation of the staged API were
 exercised using a fake CLI shim. A corrected disposable
 Paper 1.21.11 cycle then used the actual scheduler, Luna SFTP store, and
 `World.getChunkAtAsync(..., generate=false)` with a synthetic 8 KiB region.
