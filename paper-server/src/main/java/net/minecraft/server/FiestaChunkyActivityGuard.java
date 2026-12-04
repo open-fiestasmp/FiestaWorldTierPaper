@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 
 final class FiestaChunkyActivityGuard {
     enum Status {
@@ -58,11 +59,19 @@ final class FiestaChunkyActivityGuard {
             if (!trims.isEmpty()) {
                 return Status.ACTIVE;
             }
-            final Object finishingTasks = invoke(chunky, "hasFinishingTasks", new Class<?>[0]);
-            if (!(finishingTasks instanceof Boolean finishing)) {
-                return Status.UNKNOWN;
+            try {
+                final Object finishingTasks = invoke(chunky, "hasFinishingTasks", new Class<?>[0]);
+                if (!(finishingTasks instanceof Boolean finishing)) {
+                    return Status.UNKNOWN;
+                }
+                return finishing ? Status.ACTIVE : Status.IDLE;
+            } catch (final NoSuchMethodException ex) {
+                final Object executor = readField(scheduler, "executor");
+                if (!(executor instanceof ThreadPoolExecutor pool)) {
+                    return Status.UNKNOWN;
+                }
+                return pool.getActiveCount() == 0 ? Status.IDLE : Status.ACTIVE;
             }
-            return finishing ? Status.ACTIVE : Status.IDLE;
         } catch (final ReflectiveOperationException | RuntimeException ex) {
             return Status.UNKNOWN;
         }

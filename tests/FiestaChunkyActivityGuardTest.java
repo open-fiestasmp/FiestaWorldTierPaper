@@ -2,7 +2,11 @@ package net.minecraft.server;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class FiestaChunkyActivityGuardTest {
     public static void main(final String[] args) {
@@ -39,6 +43,30 @@ public final class FiestaChunkyActivityGuardTest {
         check(FiestaChunkyActivityGuard.check(new Plugin(true, new LegacyChunky()))
             == FiestaChunkyActivityGuard.Status.UNKNOWN,
             "a Chunky runtime without lifecycle state should fail closed");
+        final InstalledChunky installed = new InstalledChunky();
+        check(FiestaChunkyActivityGuard.check(new Plugin(true, installed)) == FiestaChunkyActivityGuard.Status.IDLE,
+            "Chunky 1.5.3 should use its executor when no finishing-task API exists");
+        final CountDownLatch running = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        installed.scheduler.executor.execute(() -> {
+            running.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (final InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            check(running.await(5, TimeUnit.SECONDS), "test executor did not start");
+            check(FiestaChunkyActivityGuard.check(new Plugin(true, installed)) == FiestaChunkyActivityGuard.Status.ACTIVE,
+                "an active Chunky worker must cover the task-finish callback window");
+        } catch (final InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while waiting for test executor", ex);
+        } finally {
+            release.countDown();
+            installed.scheduler.executor.shutdownNow();
+        }
         check(FiestaChunkyActivityGuard.check(new Object()) == FiestaChunkyActivityGuard.Status.UNKNOWN,
             "an unsupported plugin should fail closed");
         System.out.println("Fiesta Chunky activity guard checks passed");
@@ -117,6 +145,31 @@ public final class FiestaChunkyActivityGuardTest {
         public Map<?, ?> getTrimTasks() {
             return Map.of();
         }
+    }
+
+    public static final class InstalledChunky {
+        private final Map<?, ?> generations = Map.of();
+        private final Map<?, ?> trims = Map.of();
+        private final InstalledScheduler scheduler = new InstalledScheduler();
+
+        public Map<?, ?> getGenerationTasks() {
+            return this.generations;
+        }
+
+        public Map<?, ?> getTrimTasks() {
+            return this.trims;
+        }
+
+        public InstalledScheduler getScheduler() {
+            return this.scheduler;
+        }
+    }
+
+    public static final class InstalledScheduler {
+        private final Set<?> futures = Set.of();
+        private final ThreadPoolExecutor executor = new ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()
+        );
     }
 
     private static void check(final boolean condition, final String message) {

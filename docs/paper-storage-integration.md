@@ -117,8 +117,9 @@ regions while other areas remain active. It checks Chunky's queued executor
 work, generation, trim, and finish-callback state before planning and again
 before each attempt. This catches a trim job as soon as Chunky queues it,
 before the worker registers the trim in its task map. Active work or an
-unreadable lifecycle state stops that scheduler pass; older Chunky builds
-without the finish-state method fail closed. Paper rejects loaded or
+unreadable lifecycle state stops that scheduler pass. Chunky 1.5.3 has no
+finish-state method, so the guard also checks its active executor workers; an
+unreadable scheduler still fails closed. Paper rejects loaded or
 ticketed regions and access-tracking failures disable offload. On a disposable
 Paper server, the scheduler's tick dispatch and invocation of the staged API were
 exercised using a fake CLI shim. A corrected disposable

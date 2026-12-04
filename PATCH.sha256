@@ -8,7 +8,7 @@ c86a3e6bd9f0e76ac730390e53d58cc19c9b1d61a98cee8a93921012a0c94ea2  paper-server/p
 fc83672b53e33d745991cbbfc180c1e6f252e75ba4a948f2816cd703f893fa92  paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionLeaseManager.java
 2e098877e0514559b27cc7f5d004823b676b28f8a48579e13138a12395cca96f  paper-server/src/main/java/net/minecraft/server/FiestaProcessTree.java
 8f430581c65f3d265ad00f6611f56b47809ff748b87be3413bf6b016eec147d3  paper-server/src/main/java/net/minecraft/server/FiestaWorldTierScheduler.java
-3297b73c4aa829e0917ef3e8d4a9bc72b862006b740f3384d90eebbae03b495e  paper-server/src/main/java/net/minecraft/server/FiestaChunkyActivityGuard.java
+be1bbc62a89e2182473987e189efeeab7a0f0d93ba04ff6ba49915373a222bfc  paper-server/src/main/java/net/minecraft/server/FiestaChunkyActivityGuard.java
 523daf73356c4fa4751b51157f2f467ec700fb8ea0cfaf823456ae1500f92f21  paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionOffloader.java
 804bd564bab7fa05f4a7c7f66ddcea667f3f08280281a88388d4d7ff935bdaf4  paper-server/patches/features/0040-Retry-world-tier-restore-failures.patch
 c458a9a19fd04b60715f1d66c607d39db5c79122660adb1f4e3e44a1d63ea899  paper-server/patches/features/0041-Quiet-world-tier-restore-retries.patch

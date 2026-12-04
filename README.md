@@ -60,7 +60,8 @@ helpers:
   Before planning and before each offload attempt, it checks Chunky's queued
   executor futures, task maps, and finish-callback state. Missing Chunky is
   allowed; active work or an unreadable lifecycle state stops the scheduler
-  for that pass. Older Chunky builds without the finish-state method fail
+  for that pass. Chunky 1.5.3 has no finish-state method, so the guard also
+  checks its active executor workers; an unreadable scheduler still fails
   closed.
 
 ## Build against Paper 1.21.11
