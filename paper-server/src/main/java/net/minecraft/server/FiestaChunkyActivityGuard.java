@@ -36,7 +36,14 @@ final class FiestaChunkyActivityGuard {
             if (!(trimTasks instanceof Map<?, ?> trims)) {
                 return Status.UNKNOWN;
             }
-            return trims.isEmpty() ? Status.IDLE : Status.ACTIVE;
+            if (!trims.isEmpty()) {
+                return Status.ACTIVE;
+            }
+            final Object finishingTasks = invoke(chunky, "hasFinishingTasks", new Class<?>[0]);
+            if (!(finishingTasks instanceof Boolean finishing)) {
+                return Status.UNKNOWN;
+            }
+            return finishing ? Status.ACTIVE : Status.IDLE;
         } catch (final ReflectiveOperationException | RuntimeException ex) {
             return Status.UNKNOWN;
         }

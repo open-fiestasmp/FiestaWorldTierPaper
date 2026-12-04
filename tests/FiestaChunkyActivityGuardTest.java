@@ -9,6 +9,9 @@ public final class FiestaChunkyActivityGuardTest {
         check(FiestaChunkyActivityGuard.check(new Plugin(true, new Chunky(Map.of(), Map.of())))
             == FiestaChunkyActivityGuard.Status.IDLE,
             "idle generation and trim maps should allow tiering");
+        check(FiestaChunkyActivityGuard.check(new Plugin(true, new Chunky(Map.of(), Map.of(), true)))
+            == FiestaChunkyActivityGuard.Status.ACTIVE,
+            "finish callbacks should block tiering after generation leaves the active map");
         check(FiestaChunkyActivityGuard.check(new Plugin(true, new Chunky(Map.of("world", new Object()), Map.of())))
             == FiestaChunkyActivityGuard.Status.ACTIVE,
             "active generation should block tiering");
@@ -21,6 +24,9 @@ public final class FiestaChunkyActivityGuardTest {
         check(FiestaChunkyActivityGuard.check(new Plugin(true, null))
             == FiestaChunkyActivityGuard.Status.UNKNOWN,
             "a missing Chunky runtime should fail closed");
+        check(FiestaChunkyActivityGuard.check(new Plugin(true, new LegacyChunky()))
+            == FiestaChunkyActivityGuard.Status.UNKNOWN,
+            "a Chunky runtime without lifecycle state should fail closed");
         check(FiestaChunkyActivityGuard.check(new Object()) == FiestaChunkyActivityGuard.Status.UNKNOWN,
             "an unsupported plugin should fail closed");
         System.out.println("Fiesta Chunky activity guard checks passed");
@@ -28,9 +34,9 @@ public final class FiestaChunkyActivityGuardTest {
 
     public static final class Plugin {
         private final boolean enabled;
-        private final Chunky chunky;
+        private final Object chunky;
 
-        Plugin(final boolean enabled, final Chunky chunky) {
+        Plugin(final boolean enabled, final Object chunky) {
             this.enabled = enabled;
             this.chunky = chunky;
         }
@@ -39,7 +45,7 @@ public final class FiestaChunkyActivityGuardTest {
             return this.enabled;
         }
 
-        public Chunky getChunky() {
+        public Object getChunky() {
             return this.chunky;
         }
     }
@@ -47,10 +53,16 @@ public final class FiestaChunkyActivityGuardTest {
     public static final class Chunky {
         private final Map<?, ?> generations;
         private final Map<?, ?> trims;
+        private final boolean finishing;
 
         Chunky(final Map<?, ?> generations, final Map<?, ?> trims) {
+            this(generations, trims, false);
+        }
+
+        Chunky(final Map<?, ?> generations, final Map<?, ?> trims, final boolean finishing) {
             this.generations = generations;
             this.trims = trims;
+            this.finishing = finishing;
         }
 
         public Map<?, ?> getGenerationTasks() {
@@ -59,6 +71,20 @@ public final class FiestaChunkyActivityGuardTest {
 
         public Map<?, ?> getTrimTasks() {
             return this.trims;
+        }
+
+        public boolean hasFinishingTasks() {
+            return this.finishing;
+        }
+    }
+
+    public static final class LegacyChunky {
+        public Map<?, ?> getGenerationTasks() {
+            return Map.of();
+        }
+
+        public Map<?, ?> getTrimTasks() {
+            return Map.of();
         }
     }
 

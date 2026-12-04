@@ -57,9 +57,10 @@ helpers:
 - `paper-server/src/main/java/.../FiestaWorldTierScheduler.java` runs the
   planner off-thread and asks for up to eight cold candidates. Idle-only mode
   is the default; explicit online mode relies on Paper's per-region checks.
-  Before planning and before each offload attempt, it also checks Chunky's
-  generation and trim task maps. Missing Chunky is allowed; active tasks or an
-  unknown plugin state stop the scheduler for that pass.
+  Before planning and before each offload attempt, it checks Chunky's task
+  maps and finish-callback state. Missing Chunky is allowed; active work or
+  an unreadable lifecycle state stops the scheduler for that pass. Older
+  Chunky builds without the finish-state method fail closed.
 
 ## Build against Paper 1.21.11
 
