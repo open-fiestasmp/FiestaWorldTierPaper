@@ -62,7 +62,10 @@ helpers:
   allowed; active work or an unreadable lifecycle state stops the scheduler
   for that pass. Chunky 1.5.3 has no finish-state method, so the guard also
   checks its active executor workers; an unreadable scheduler still fails
-  closed.
+  closed. The Fiesta Chunky build and Paper contend on the same task lock:
+  whichever starts first blocks the other until generation, trim, or offload
+  completes. A stock Chunky build without the lock API fails closed, and Paper
+  holds the lock for the full asynchronous offload.
 
 ## Build against Paper 1.21.11
 
@@ -70,7 +73,7 @@ Use a clean Paper 1.21.11 source checkout at upstream commit
 `c5eb0790f199da6c38d0a650e1e5cd5415b28185` (the current Fiesta server base).
 Copy the feature patches into
 `paper-server/patches/features/` after the existing feature patches, copy all
-seven Java helpers to their matching `paper-server/src/main/java/` package paths,
+nine Java helpers to their matching `paper-server/src/main/java/` package paths,
 verify the patch and helper inputs, then run:
 
 ```sh

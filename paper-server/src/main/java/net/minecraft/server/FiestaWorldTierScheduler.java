@@ -203,25 +203,61 @@ public final class FiestaWorldTierScheduler {
         }
         LOGGER.info("Fiesta world-tier scheduler attempting cold region {}/r.{}.{}",
             selection.dimension(), selection.x(), selection.z());
+        final FiestaChunkyTaskLock.Lease chunkyLease;
         try {
-            MoonriseRegionFileIO.offloadRegion(world, selection.x(), selection.z(), selection.coldAgeMillis())
-                .whenComplete((ignored, error) -> {
-                    executeOnServer(server, () -> {
-                        if (error == null) {
-                            LOGGER.info("Fiesta world-tier offloaded {}/r.{}.{}",
-                                selection.dimension(), selection.x(), selection.z());
-                            ACTIVE.set(false);
-                        } else {
-                            LOGGER.info("Fiesta world-tier skipped {}/r.{}.{}; trying the next cold candidate: {}",
-                                selection.dimension(), selection.x(), selection.z(), error);
-                            startSelectedOffload(server, selections, index + 1);
-                        }
-                    });
-                });
+            chunkyLease = FiestaChunkyTaskLock.tryAcquire(Bukkit.getPluginManager().getPlugin("Chunky"));
+        } catch (final IOException ex) {
+            ACTIVE.set(false);
+            LOGGER.warn("Fiesta world-tier could not acquire Chunky's task lock; no region was offloaded", ex);
+            return;
+        }
+        if (chunkyLease == null) {
+            ACTIVE.set(false);
+            LOGGER.info("Fiesta world-tier paused because a Chunky task started during offload admission");
+            return;
+        }
+
+        final java.util.concurrent.CompletableFuture<Void> offload;
+        try {
+            offload = MoonriseRegionFileIO.offloadRegion(world, selection.x(), selection.z(), selection.coldAgeMillis());
         } catch (final RuntimeException ex) {
+            closeChunkyLease(chunkyLease);
             LOGGER.info("Fiesta world-tier could not start {}/r.{}.{}; trying the next cold candidate",
                 selection.dimension(), selection.x(), selection.z(), ex);
             startSelectedOffload(server, selections, index + 1);
+            return;
+        }
+        offload.whenComplete((ignored, error) -> {
+            Throwable failure = error;
+            try {
+                chunkyLease.close();
+            } catch (final IOException ex) {
+                if (failure == null) {
+                    failure = ex;
+                } else {
+                    failure.addSuppressed(ex);
+                }
+            }
+            final Throwable result = failure;
+            executeOnServer(server, () -> {
+                if (result == null) {
+                    LOGGER.info("Fiesta world-tier offloaded {}/r.{}.{}",
+                        selection.dimension(), selection.x(), selection.z());
+                    ACTIVE.set(false);
+                } else {
+                    LOGGER.info("Fiesta world-tier skipped {}/r.{}.{}; trying the next cold candidate: {}",
+                        selection.dimension(), selection.x(), selection.z(), result);
+                    startSelectedOffload(server, selections, index + 1);
+                }
+            });
+        });
+    }
+
+    private static void closeChunkyLease(final FiestaChunkyTaskLock.Lease lease) {
+        try {
+            lease.close();
+        } catch (final IOException ex) {
+            LOGGER.warn("Could not release the Chunky task lock", ex);
         }
     }
 
