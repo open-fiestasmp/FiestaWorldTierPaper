@@ -1,6 +1,7 @@
 package org.openfiestasmp.worldtier.test;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -101,9 +102,101 @@ public final class FiestaTierE2E extends JavaPlugin {
                 }
             }
         }, this);
-        if (!"cold".equals(System.getProperty("fiesta.test.mode", ""))) {
+        final String mode = System.getProperty("fiesta.test.mode", "");
+        if (mode.equals("chunky-lock")) {
+            Bukkit.getScheduler().runTaskLater(this, this::runChunkyLockProbe, 20L);
+        } else if (!mode.equals("cold")) {
             Bukkit.getScheduler().runTaskLater(this, this::runProbe, 20L);
         }
+    }
+
+    private void runChunkyLockProbe() {
+        boolean started = false;
+        Object chunkyPlugin = null;
+        Object api = null;
+        final String worldName = "world";
+        try {
+            chunkyPlugin = Bukkit.getPluginManager().getPlugin("Chunky");
+            if (chunkyPlugin == null || !Boolean.TRUE.equals(invoke(chunkyPlugin, "isEnabled"))) {
+                throw new IllegalStateException("Chunky did not load in the Paper fixture");
+            }
+            final Object chunky = invoke(chunkyPlugin, "getChunky");
+            api = invoke(chunky, "getApi");
+
+            final AutoCloseable idleLease = acquireChunkyLease(chunkyPlugin);
+            if (idleLease == null) {
+                throw new IllegalStateException("Paper could not acquire Chunky's idle task lock");
+            }
+            idleLease.close();
+
+            final Object accepted = invoke(api, "startTask",
+                new Class<?>[] {String.class, String.class, double.class, double.class,
+                    double.class, double.class, String.class},
+                worldName, "square", 0.0D, 0.0D, 1024.0D, 1024.0D, "concentric");
+            if (!Boolean.TRUE.equals(accepted)) {
+                throw new IllegalStateException("Chunky rejected the disposable generation task");
+            }
+            started = true;
+
+            final AutoCloseable activeLease = acquireChunkyLease(chunkyPlugin);
+            if (activeLease != null) {
+                activeLease.close();
+                throw new IllegalStateException("Paper acquired the task lock while Chunky was generating");
+            }
+
+            final Object cancelled = invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
+            if (!Boolean.TRUE.equals(cancelled)) {
+                throw new IllegalStateException("Chunky did not accept cancellation of the disposable task");
+            }
+            started = false;
+            waitForChunkyUnlock(chunkyPlugin, 0);
+        } catch (final Throwable error) {
+            if (started && api != null) {
+                try {
+                    invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
+                } catch (final ReflectiveOperationException ignored) {
+                }
+            }
+            finishFailure("chunky-lock", error);
+            Bukkit.shutdown();
+        }
+    }
+
+    private void waitForChunkyUnlock(final Object chunkyPlugin, final int attempts) {
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            try {
+                final AutoCloseable lease = acquireChunkyLease(chunkyPlugin);
+                if (lease != null) {
+                    lease.close();
+                    report("CHUNKY_LOCK_DENIED_DURING_TASK_AND_RELEASED_AFTER_CANCEL");
+                    Bukkit.shutdown();
+                    return;
+                }
+                if (attempts >= 600) {
+                    throw new IllegalStateException("Chunky task lock stayed busy after task cancellation");
+                }
+                waitForChunkyUnlock(chunkyPlugin, attempts + 1);
+            } catch (final Throwable error) {
+                finishFailure("chunky-lock", error);
+                Bukkit.shutdown();
+            }
+        }, 1L);
+    }
+
+    private static AutoCloseable acquireChunkyLease(final Object plugin) throws ReflectiveOperationException {
+        final Class<?> lockClass = Class.forName("net.minecraft.server.FiestaChunkyTaskLock", true,
+            Bukkit.getServer().getClass().getClassLoader());
+        final Method method = lockClass.getMethod("tryAcquire", Object.class);
+        return (AutoCloseable)method.invoke(null, plugin);
+    }
+
+    private static Object invoke(final Object target, final String methodName) throws ReflectiveOperationException {
+        return invoke(target, methodName, new Class<?>[0]);
+    }
+
+    private static Object invoke(final Object target, final String methodName, final Class<?>[] parameterTypes,
+                                 final Object... arguments) throws ReflectiveOperationException {
+        return target.getClass().getMethod(methodName, parameterTypes).invoke(target, arguments);
     }
 
     private void runProbe() {

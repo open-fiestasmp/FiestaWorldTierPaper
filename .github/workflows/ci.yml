@@ -39,6 +39,13 @@ jobs:
           ref: c5eb0790f199da6c38d0a650e1e5cd5415b28185
           path: paper
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-fiestasmp/FiestaChunky
+          ref: 192ba8703676e2b6c8bec988be4a2fefbd34fa63
+          path: chunky
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: temurin
@@ -113,3 +120,19 @@ jobs:
           PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
           FIESTA_TEST_CLIENT: '1'
         run: tests/e2e/check-markerless-recovery.sh
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Build the FiestaChunky Paper plugin
+        working-directory: chunky
+        run: ./gradlew :chunky-paper:shadowJar
+      - name: Verify Paper and FiestaChunky share task admission safely
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+        run: |
+          CHUNKY_JAR=$(find "$GITHUB_WORKSPACE/chunky/paper/build/libs" -maxdepth 1 -type f -name 'Chunky-*.jar' -print -quit)
+          test -n "$CHUNKY_JAR"
+          export CHUNKY_JAR
+          tests/e2e/check-chunky-task-lock.sh
