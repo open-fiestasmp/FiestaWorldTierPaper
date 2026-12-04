@@ -1,6 +1,8 @@
 package net.minecraft.server;
 
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.FutureTask;
 
 public final class FiestaChunkyActivityGuardTest {
     public static void main(final String[] args) {
@@ -12,6 +14,16 @@ public final class FiestaChunkyActivityGuardTest {
         check(FiestaChunkyActivityGuard.check(new Plugin(true, new Chunky(Map.of(), Map.of(), true)))
             == FiestaChunkyActivityGuard.Status.ACTIVE,
             "finish callbacks should block tiering after generation leaves the active map");
+        check(FiestaChunkyActivityGuard.check(new Plugin(true,
+            new Chunky(Map.of(), Map.of(), false, Set.of(new FutureTask<>(() -> null)))))
+            == FiestaChunkyActivityGuard.Status.ACTIVE,
+            "queued Chunky work should block tiering before it enters the task map");
+        final FutureTask<Void> completedTask = new FutureTask<>(() -> null);
+        completedTask.run();
+        check(FiestaChunkyActivityGuard.check(new Plugin(true,
+            new Chunky(Map.of(), Map.of(), false, Set.of(completedTask))))
+            == FiestaChunkyActivityGuard.Status.IDLE,
+            "completed Chunky executor tasks should not block tiering");
         check(FiestaChunkyActivityGuard.check(new Plugin(true, new Chunky(Map.of("world", new Object()), Map.of())))
             == FiestaChunkyActivityGuard.Status.ACTIVE,
             "active generation should block tiering");
@@ -54,15 +66,22 @@ public final class FiestaChunkyActivityGuardTest {
         private final Map<?, ?> generations;
         private final Map<?, ?> trims;
         private final boolean finishing;
+        private final Scheduler scheduler;
 
         Chunky(final Map<?, ?> generations, final Map<?, ?> trims) {
-            this(generations, trims, false);
+            this(generations, trims, false, Set.of());
         }
 
         Chunky(final Map<?, ?> generations, final Map<?, ?> trims, final boolean finishing) {
+            this(generations, trims, finishing, Set.of());
+        }
+
+        Chunky(final Map<?, ?> generations, final Map<?, ?> trims, final boolean finishing,
+               final Set<?> scheduledTasks) {
             this.generations = generations;
             this.trims = trims;
             this.finishing = finishing;
+            this.scheduler = new Scheduler(scheduledTasks);
         }
 
         public Map<?, ?> getGenerationTasks() {
@@ -75,6 +94,18 @@ public final class FiestaChunkyActivityGuardTest {
 
         public boolean hasFinishingTasks() {
             return this.finishing;
+        }
+
+        public Scheduler getScheduler() {
+            return this.scheduler;
+        }
+    }
+
+    public static final class Scheduler {
+        private final Set<?> futures;
+
+        Scheduler(final Set<?> futures) {
+            this.futures = futures;
         }
     }
 
