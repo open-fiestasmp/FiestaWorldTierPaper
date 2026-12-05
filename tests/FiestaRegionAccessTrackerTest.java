@@ -5,6 +5,7 @@ import java.nio.file.Path;
 public final class FiestaRegionAccessTrackerTest {
 
     public static void main(final String[] args) throws Exception {
+        System.setProperty("fiesta.worldTier.accessRetryMillis", "1000");
         java.util.logging.Logger.getLogger(FiestaRegionAccessTracker.class.getName())
             .setLevel(java.util.logging.Level.OFF);
         final Path dimension = Files.createTempDirectory("fiesta-access-tracker-");
@@ -21,6 +22,28 @@ public final class FiestaRegionAccessTrackerTest {
             "recently used region must not be cold");
         require(FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L, timestamp + 2_000L),
             "region older than its configured threshold may be cold");
+
+        final Path recoveryDimension = Files.createTempDirectory("fiesta-access-recovery-");
+        final Path worldTierDirectory = recoveryDimension.resolve(".world-tier");
+        final Path accessDirectory = recoveryDimension.resolve(".world-tier/access");
+        Files.createDirectories(accessDirectory);
+        Files.setPosixFilePermissions(worldTierDirectory, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        Files.setPosixFilePermissions(accessDirectory, java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        FiestaRegionAccessTracker.recordAccess(recoveryDimension, 0, 0);
+        require(!FiestaRegionAccessTracker.isTrackingHealthy(recoveryDimension),
+            "unsafe metadata permissions must disable cold selection");
+        require(!FiestaRegionAccessTracker.isCold(recoveryDimension, 0, 0, 1_000L),
+            "an unhealthy dimension must remain ineligible for cold selection");
+        Files.setPosixFilePermissions(accessDirectory, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        FiestaRegionAccessTracker.recordAccess(recoveryDimension, 0, 0);
+        require(!Files.exists(accessDirectory.resolve("r.0.0.touch")),
+            "a failed dimension must observe its retry backoff after permissions are repaired");
+        Thread.sleep(1_100L);
+        FiestaRegionAccessTracker.recordAccess(recoveryDimension, 0, 0);
+        require(FiestaRegionAccessTracker.isTrackingHealthy(recoveryDimension),
+            "tracking must recover after the retry window when metadata permissions are repaired");
+        require(Files.isRegularFile(accessDirectory.resolve("r.0.0.touch")),
+            "the recovery attempt must persist the region access timestamp");
 
         Files.writeString(marker, "invalid\n");
         require(!FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L, timestamp + 100_000L),

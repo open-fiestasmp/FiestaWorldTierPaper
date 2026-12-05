@@ -22,9 +22,10 @@ public final class FiestaRegionAccessTracker {
 
     private static final Logger LOGGER = Logger.getLogger(FiestaRegionAccessTracker.class.getName());
     private static final long WRITE_INTERVAL_MILLIS = configuredWriteIntervalMillis();
+    private static final long RETRY_INTERVAL_MILLIS = configuredRetryIntervalMillis();
     private static final ConcurrentHashMap<RegionKey, Long> LAST_ACCESS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<RegionKey, Long> LAST_PERSISTED = new ConcurrentHashMap<>();
-    private static final Set<Path> UNHEALTHY_ROOTS = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<Path, Long> UNHEALTHY_ROOTS = new ConcurrentHashMap<>();
 
     private FiestaRegionAccessTracker() { }
 
@@ -37,20 +38,30 @@ public final class FiestaRegionAccessTracker {
         }
     }
 
+    private static long configuredRetryIntervalMillis() {
+        try {
+            return Math.max(1_000L, Long.parseLong(
+                System.getProperty("fiesta.worldTier.accessRetryMillis", "60000")));
+        } catch (final NumberFormatException ex) {
+            return 60_000L;
+        }
+    }
+
     /** Record a read/write request before it waits for the region I/O lease. */
     public static void recordAccess(final Path dimensionRoot, final int regionX, final int regionZ) {
         final Path root = dimensionRoot.toAbsolutePath().normalize();
         final RegionKey key = new RegionKey(root, regionX, regionZ);
         final long now = System.currentTimeMillis();
         LAST_ACCESS.merge(key, now, Math::max);
-        if (UNHEALTHY_ROOTS.contains(root)) {
+        final boolean recovering = UNHEALTHY_ROOTS.containsKey(root);
+        if (!mayTrack(root, now)) {
             return;
         }
 
         try {
             LAST_PERSISTED.compute(key, (ignored, persisted) -> {
                 try {
-                    final long previous = persisted == null ? readTimestamp(key) : persisted;
+                    final long previous = recovering ? 0L : (persisted == null ? readTimestamp(key) : persisted);
                     if (previous > 0L && now - previous < WRITE_INTERVAL_MILLIS) {
                         return previous;
                     }
@@ -60,11 +71,9 @@ public final class FiestaRegionAccessTracker {
                     throw new AccessWriteFailure(ex);
                 }
             });
+            UNHEALTHY_ROOTS.remove(root);
         } catch (final AccessWriteFailure ex) {
-            if (UNHEALTHY_ROOTS.add(root)) {
-                LOGGER.log(Level.WARNING, "Fiesta region access tracking failed for " + root
-                    + "; cold offload is disabled for this dimension", ex.getCause());
-            }
+            markUnhealthy(root, ex.failure);
         }
     }
 
@@ -79,7 +88,7 @@ public final class FiestaRegionAccessTracker {
             return false;
         }
         final Path root = dimensionRoot.toAbsolutePath().normalize();
-        if (UNHEALTHY_ROOTS.contains(root)) {
+        if (UNHEALTHY_ROOTS.containsKey(root)) {
             return false;
         }
         final RegionKey key = new RegionKey(root, regionX, regionZ);
@@ -88,10 +97,7 @@ public final class FiestaRegionAccessTracker {
         try {
             persisted = readTimestamp(key);
         } catch (final IOException ex) {
-            if (UNHEALTHY_ROOTS.add(root)) {
-                LOGGER.log(Level.WARNING, "Fiesta region access marker could not be read for " + root
-                    + "; cold offload is disabled for this dimension", ex);
-            }
+            markUnhealthy(root, ex);
             return false;
         }
         final long lastAccess = Math.max(inMemory, persisted);
@@ -99,7 +105,23 @@ public final class FiestaRegionAccessTracker {
     }
 
     public static boolean isTrackingHealthy(final Path dimensionRoot) {
-        return !UNHEALTHY_ROOTS.contains(dimensionRoot.toAbsolutePath().normalize());
+        return !UNHEALTHY_ROOTS.containsKey(dimensionRoot.toAbsolutePath().normalize());
+    }
+
+    private static boolean mayTrack(final Path root, final long now) {
+        final Long retryAt = UNHEALTHY_ROOTS.get(root);
+        if (retryAt == null) {
+            return true;
+        }
+        return now >= retryAt && UNHEALTHY_ROOTS.replace(root, retryAt, now + RETRY_INTERVAL_MILLIS);
+    }
+
+    private static void markUnhealthy(final Path root, final IOException failure) {
+        LAST_PERSISTED.keySet().removeIf(key -> key.dimensionRoot.equals(root));
+        if (UNHEALTHY_ROOTS.putIfAbsent(root, System.currentTimeMillis() + RETRY_INTERVAL_MILLIS) == null) {
+            LOGGER.log(Level.WARNING, "Fiesta region access tracking failed for " + root
+                + "; cold offload is disabled for this dimension", failure);
+        }
     }
 
     private static long readTimestamp(final RegionKey key) throws IOException {
@@ -218,8 +240,11 @@ public final class FiestaRegionAccessTracker {
     private record RegionKey(Path dimensionRoot, int x, int z) { }
 
     private static final class AccessWriteFailure extends RuntimeException {
+        private final IOException failure;
+
         private AccessWriteFailure(final IOException cause) {
             super(cause);
+            this.failure = cause;
         }
     }
 }

@@ -110,6 +110,7 @@ needed):
 -Dfiesta.worldTier.restoreTimeoutSeconds=300
 -Dfiesta.worldTier.offloadTimeoutSeconds=3600
 -Dfiesta.worldTier.accessWriteIntervalMillis=60000
+-Dfiesta.worldTier.accessRetryMillis=60000
 ```
 
 The config must be a regular file with mode `0600`; the SSH identity and pinned

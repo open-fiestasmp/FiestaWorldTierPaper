@@ -65,11 +65,14 @@ command/config paths and timeout can be overridden with these JVM properties:
 -Dfiesta.worldTier.restoreTimeoutSeconds=300
 -Dfiesta.worldTier.offloadTimeoutSeconds=3600
 -Dfiesta.worldTier.accessWriteIntervalMillis=60000
+-Dfiesta.worldTier.accessRetryMillis=60000
 ```
 
 Paper records region-level shared-I/O use in an atomically replaced timestamp
 under `<dimension-root>/.world-tier/access/`. It syncs a first touch and
-throttles repeated writes to the configured interval. Missing or invalid
+throttles repeated writes to the configured interval. An access-marker error
+keeps that dimension hot; after the retry interval, the next region access
+tries to write a fresh marker before tracking is re-enabled. Missing or invalid
 history is treated as hot. The companion `catalog` command seeds existing
 local regions conservatively, and `candidates` provides a dry-run list using
 the configured age and `protected_regions`. The `plan` command estimates
