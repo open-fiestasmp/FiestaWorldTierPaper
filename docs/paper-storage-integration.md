@@ -299,3 +299,13 @@ The marker fixture also forces a one-second restore timeout while the helper
 has a child process writing to a liveness file. It checks the helper's child
 stops, the remote marker remains, and no terrain file is published. This
 verifies local process cleanup; it does not simulate a network outage.
+
+### Loopback client cold-chunk timing
+
+The 2026-12-05 Paper integration run passed its disposable-client restore
+check. Its client received the restored target chunk 16,736.3 ms after the
+probe process started. The timer includes the local connection and login,
+teleport, the fixture's unavailable-region wait, restore, and chunk packet
+delivery. This is one loopback sample with no latency threshold; it does not
+measure Oracle-to-Luna networking or real Java/Bedrock gameplay. Production
+eviction remains disabled pending real-client cold-load and recovery checks.
