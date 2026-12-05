@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import org.bukkit.Bukkit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,6 +72,10 @@ public final class FiestaWorldTierScheduler {
             ACTIVE.set(false);
             return;
         }
+        if (!chunkyIsIdle()) {
+            ACTIVE.set(false);
+            return;
+        }
         try {
             PLANNER.execute(() -> {
                 try {
@@ -103,13 +108,11 @@ public final class FiestaWorldTierScheduler {
 
         final Process process = builder.start();
         try {
-            if (!process.waitFor(PLAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                process.waitFor(Math.min(PLAN_TIMEOUT_SECONDS, 10L), TimeUnit.SECONDS);
+            if (!FiestaProcessTree.waitFor(process, PLAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier planner timed out");
             }
         } catch (final InterruptedException ex) {
-            process.destroyForcibly();
+            FiestaProcessTree.destroy(process);
             Thread.currentThread().interrupt();
             throw ex;
         }
@@ -182,6 +185,10 @@ public final class FiestaWorldTierScheduler {
             ACTIVE.set(false);
             return;
         }
+        if (!chunkyIsIdle()) {
+            ACTIVE.set(false);
+            return;
+        }
         final Selection selection = selections.get(index);
         final ServerLevel world = switch (selection.dimension()) {
             case "overworld" -> server.getLevel(Level.OVERWORLD);
@@ -196,25 +203,61 @@ public final class FiestaWorldTierScheduler {
         }
         LOGGER.info("Fiesta world-tier scheduler attempting cold region {}/r.{}.{}",
             selection.dimension(), selection.x(), selection.z());
+        final FiestaChunkyTaskLock.Lease chunkyLease;
         try {
-            MoonriseRegionFileIO.offloadRegion(world, selection.x(), selection.z(), selection.coldAgeMillis())
-                .whenComplete((ignored, error) -> {
-                    executeOnServer(server, () -> {
-                        if (error == null) {
-                            LOGGER.info("Fiesta world-tier offloaded {}/r.{}.{}",
-                                selection.dimension(), selection.x(), selection.z());
-                            ACTIVE.set(false);
-                        } else {
-                            LOGGER.info("Fiesta world-tier skipped {}/r.{}.{}; trying the next cold candidate: {}",
-                                selection.dimension(), selection.x(), selection.z(), error);
-                            startSelectedOffload(server, selections, index + 1);
-                        }
-                    });
-                });
+            chunkyLease = FiestaChunkyTaskLock.tryAcquire(Bukkit.getPluginManager().getPlugin("Chunky"));
+        } catch (final IOException ex) {
+            ACTIVE.set(false);
+            LOGGER.warn("Fiesta world-tier could not acquire Chunky's task lock; no region was offloaded", ex);
+            return;
+        }
+        if (chunkyLease == null) {
+            ACTIVE.set(false);
+            LOGGER.info("Fiesta world-tier paused because a Chunky task started during offload admission");
+            return;
+        }
+
+        final java.util.concurrent.CompletableFuture<Void> offload;
+        try {
+            offload = MoonriseRegionFileIO.offloadRegion(world, selection.x(), selection.z(), selection.coldAgeMillis());
         } catch (final RuntimeException ex) {
+            closeChunkyLease(chunkyLease);
             LOGGER.info("Fiesta world-tier could not start {}/r.{}.{}; trying the next cold candidate",
                 selection.dimension(), selection.x(), selection.z(), ex);
             startSelectedOffload(server, selections, index + 1);
+            return;
+        }
+        offload.whenComplete((ignored, error) -> {
+            Throwable failure = error;
+            try {
+                chunkyLease.close();
+            } catch (final IOException ex) {
+                if (failure == null) {
+                    failure = ex;
+                } else {
+                    failure.addSuppressed(ex);
+                }
+            }
+            final Throwable result = failure;
+            executeOnServer(server, () -> {
+                if (result == null) {
+                    LOGGER.info("Fiesta world-tier offloaded {}/r.{}.{}",
+                        selection.dimension(), selection.x(), selection.z());
+                    ACTIVE.set(false);
+                } else {
+                    LOGGER.info("Fiesta world-tier skipped {}/r.{}.{}; trying the next cold candidate: {}",
+                        selection.dimension(), selection.x(), selection.z(), result);
+                    startSelectedOffload(server, selections, index + 1);
+                }
+            });
+        });
+    }
+
+    private static void closeChunkyLease(final FiestaChunkyTaskLock.Lease lease) {
+        try {
+            lease.close();
+        } catch (final IOException ex) {
+            LOGGER.warn("Could not release the Chunky task lock", ex);
         }
     }
 
@@ -225,6 +268,17 @@ public final class FiestaWorldTierScheduler {
             ACTIVE.set(false);
             LOGGER.warn("Could not return Fiesta world-tier task to the server thread", ex);
         }
+    }
+
+    private static boolean chunkyIsIdle() {
+        final FiestaChunkyActivityGuard.Status status = FiestaChunkyActivityGuard.check(
+            Bukkit.getPluginManager().getPlugin("Chunky")
+        );
+        if (status == FiestaChunkyActivityGuard.Status.IDLE) {
+            return true;
+        }
+        LOGGER.info("Fiesta world-tier scheduler paused because Chunky is {}", status.name().toLowerCase());
+        return false;
     }
 
     private static Path configuredPath(final String property, final String defaultValue, final boolean executable)

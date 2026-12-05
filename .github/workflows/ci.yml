@@ -1,0 +1,138 @@
+name: World-tier safety fixtures
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  marker-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify patch and helper checksums
+        run: sha256sum --check PATCH.sha256
+      - name: Run storage safety fixtures
+        run: tests/run-marker-fixture.sh
+
+  paper-integration-build:
+    needs: marker-fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PaperMC/Paper
+          ref: c5eb0790f199da6c38d0a650e1e5cd5415b28185
+          path: paper
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: open-fiestasmp/FiestaChunky
+          ref: 410ebf4399b1e9b2544385b27c2660504eb9b3de
+          path: chunky
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Apply Fiesta patches and helpers
+        run: |
+          mkdir -p paper/paper-server/patches/features
+          mkdir -p paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io
+          mkdir -p paper/paper-server/src/main/java/net/minecraft/server
+          mkdir -p paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage
+          cp paper-server/patches/features/*.patch paper/paper-server/patches/features/
+          cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionAccessTracker.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
+          cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionLeaseManager.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaProcessTree.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaChunkyActivityGuard.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaChunkyTaskLock.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaWorldTierScheduler.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionOffloader.java paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/
+          cp paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaRegionRestorer.java paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/
+          cp paper-server/src/main/java/net/minecraft/world/level/chunk/storage/FiestaWorldTierRestoreException.java paper/paper-server/src/main/java/net/minecraft/world/level/chunk/storage/
+      - name: Apply patches
+        working-directory: paper
+        run: ./gradlew applyPatches
+        env:
+          GIT_AUTHOR_NAME: FiestaSMP Engineering
+          GIT_AUTHOR_EMAIL: noreply@github.com
+          GIT_COMMITTER_NAME: FiestaSMP Engineering
+          GIT_COMMITTER_EMAIL: noreply@github.com
+      - name: Build Paper bundler jar
+        working-directory: paper
+        run: ./gradlew createMojmapBundlerJar
+      - name: Build disposable restore probe plugin
+        run: |
+          paper_api="$GITHUB_WORKSPACE/paper/paper-api/build/libs/paper-api-1.21.11-R0.1-SNAPSHOT.jar"
+          test -f "$paper_api"
+          cat > "$RUNNER_TEMP/paper-classpath.init.gradle" <<'EOF'
+          gradle.projectsEvaluated {
+            def apiProject = gradle.rootProject.findProject(":paper-api")
+            apiProject.tasks.register("printFiestaTestClasspath") {
+              doLast { println(apiProject.sourceSets.main.compileClasspath.asPath) }
+            }
+          }
+          EOF
+          paper_dependencies=$(./paper/gradlew -p paper --no-configuration-cache -q \
+            -I "$RUNNER_TEMP/paper-classpath.init.gradle" :paper-api:printFiestaTestClasspath)
+          test -n "$paper_dependencies"
+          PAPER_TEST_CLASSPATH="$paper_api:$paper_dependencies" tests/e2e/build.sh
+      - name: Verify Paper survives an unavailable region and recovers it
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+        run: tests/e2e/check-markerless-recovery.sh
+      - name: Keep a permanent restore failure pending without empty terrain
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+          FIESTA_TEST_FAILURE_EXIT_CODE: '1'
+          FIESTA_TEST_PERMANENT_WINDOW_SECONDS: '22'
+        run: tests/e2e/check-markerless-recovery.sh
+      - name: Verify full region bundle survives an unavailable restore
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+          FIESTA_TEST_RICH: '1'
+          FIESTA_TEST_CRASH_RESTART: '1'
+        run: tests/e2e/check-markerless-recovery.sh
+      - name: Install the loopback Minecraft client
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/e2e/client
+      - name: Verify a client receives the restored cold chunk
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+          FIESTA_TEST_CLIENT: '1'
+        run: tests/e2e/check-markerless-recovery.sh
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Build the FiestaChunky Paper plugin
+        working-directory: chunky
+        run: ./gradlew :chunky-paper:shadowJar
+      - name: Verify Paper and FiestaChunky share task admission safely
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+        run: |
+          CHUNKY_JAR=$(find "$GITHUB_WORKSPACE/chunky/paper/build/libs" -maxdepth 1 -type f -name 'Chunky-*.jar' -print -quit)
+          test -n "$CHUNKY_JAR"
+          export CHUNKY_JAR
+          tests/e2e/check-chunky-task-lock.sh

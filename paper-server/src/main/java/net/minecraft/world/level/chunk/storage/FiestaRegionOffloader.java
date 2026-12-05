@@ -11,11 +11,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import net.minecraft.server.FiestaProcessTree;
 
 /** Runs the staged Python tier operation around short Paper region leases. */
 public final class FiestaRegionOffloader {
     private static final String COMMAND_PROPERTY = "fiesta.worldTier.command";
     private static final String CONFIG_PROPERTY = "fiesta.worldTier.config";
+    private static final String JOURNAL_LOOKUP_PROPERTY = "fiesta.worldTier.journalLookupEnabled";
     private static final String TIMEOUT_PROPERTY = "fiesta.worldTier.offloadTimeoutSeconds";
     private static final String DEFAULT_COMMAND = "/usr/local/bin/fiesta-world-tier";
     private static final String DEFAULT_CONFIG = "/etc/fiesta-world-tier/config.json";
@@ -26,6 +28,7 @@ public final class FiestaRegionOffloader {
 
     public static void snapshot(final Path dimensionRoot, final String dimensionKey, final int regionX,
                                 final int regionZ, final String snapshotId) throws IOException {
+        requireJournalLookupEnabled();
         final Path root = checkedRoot(dimensionRoot);
         final List<String> arguments = operation("snapshot-offload", dimensionKey, regionX, regionZ, snapshotId);
         arguments.add("--dimension-root");
@@ -47,6 +50,7 @@ public final class FiestaRegionOffloader {
     public static void finalizeOffload(final Path dimensionRoot, final String dimensionKey, final int regionX,
                                       final int regionZ, final String snapshotId, final String manifestHash)
         throws IOException {
+        requireJournalLookupEnabled();
         final Path root = checkedRoot(dimensionRoot);
         if (!MANIFEST_HASH.matcher(manifestHash).matches()) {
             throw new IOException("Invalid Fiesta world-tier manifest checksum");
@@ -56,6 +60,7 @@ public final class FiestaRegionOffloader {
         arguments.add(root.toString());
         arguments.add("--manifest-sha256");
         arguments.add(manifestHash);
+        FiestaRegionRestorer.invalidate(root.resolve("region"), regionX << 5, regionZ << 5);
         run(arguments, false);
 
         final Path marker = root.resolve(".world-tier").resolve("remote")
@@ -67,6 +72,13 @@ public final class FiestaRegionOffloader {
         final Path terrain = root.resolve("region").resolve("r." + regionX + "." + regionZ + ".mca");
         if (Files.exists(terrain, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Fiesta world-tier finalization left the local terrain region in place: " + terrain);
+        }
+        FiestaRegionRestorer.invalidate(root.resolve("region"), regionX << 5, regionZ << 5);
+    }
+
+    private static void requireJournalLookupEnabled() throws IOException {
+        if (!Boolean.parseBoolean(System.getProperty(JOURNAL_LOOKUP_PROPERTY, "false"))) {
+            throw new IOException("Fiesta world-tier offload requires journal lookup to be enabled");
         }
     }
 
@@ -100,6 +112,7 @@ public final class FiestaRegionOffloader {
     }
 
     private static String run(final List<String> arguments, final boolean captureOutput) throws IOException {
+        final long timeout = timeoutSeconds();
         final ProcessBuilder builder = new ProcessBuilder(arguments);
         final Map<String, String> environment = builder.environment();
         environment.clear();
@@ -116,11 +129,8 @@ public final class FiestaRegionOffloader {
         } catch (final IOException ex) {
             throw new IOException("Could not start Fiesta world-tier operation", ex);
         }
-        final long timeout = timeoutSeconds();
         try {
-            if (!process.waitFor(timeout, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                process.waitFor(Math.min(timeout, 10L), TimeUnit.SECONDS);
+            if (!FiestaProcessTree.waitFor(process, timeout, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier operation timed out after " + timeout + " seconds");
             }
             if (process.exitValue() != 0) {
@@ -135,7 +145,7 @@ public final class FiestaRegionOffloader {
             }
             return new String(output, StandardCharsets.US_ASCII);
         } catch (final InterruptedException ex) {
-            process.destroyForcibly();
+            FiestaProcessTree.destroy(process);
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted during a Fiesta world-tier operation", ex);
         }
