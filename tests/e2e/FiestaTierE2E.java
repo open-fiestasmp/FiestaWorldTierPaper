@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import org.bukkit.Bukkit;
@@ -111,7 +112,6 @@ public final class FiestaTierE2E extends JavaPlugin {
     }
 
     private void runChunkyLockProbe() {
-        boolean started = false;
         Object chunkyPlugin = null;
         Object api = null;
         final String worldName = "world";
@@ -129,53 +129,103 @@ public final class FiestaTierE2E extends JavaPlugin {
             }
             idleLease.close();
 
-            final Object accepted = invoke(api, "startTask",
-                new Class<?>[] {String.class, String.class, double.class, double.class,
-                    double.class, double.class, String.class},
-                worldName, "square", 0.0D, 0.0D, 1024.0D, 1024.0D, "concentric");
-            if (!Boolean.TRUE.equals(accepted)) {
-                throw new IllegalStateException("Chunky rejected the disposable generation task");
+            final String holdFileValue = System.getProperty("fiesta.test.chunkyHold");
+            if (holdFileValue == null || holdFileValue.isBlank()) {
+                throw new IllegalArgumentException("chunky-lock mode requires fiesta.test.chunkyHold");
             }
-            started = true;
-
-            final AutoCloseable activeLease = acquireChunkyLease(chunkyPlugin);
-            if (activeLease != null) {
-                activeLease.close();
-                throw new IllegalStateException("Paper acquired the task lock while Chunky was generating");
+            final Path holdFile = Path.of(holdFileValue);
+            if (!Files.isRegularFile(holdFile)) {
+                throw new IllegalStateException("Chunky admission hold is missing from the fixture");
             }
-
-            final Object cancelled = invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
-            if (!Boolean.TRUE.equals(cancelled)) {
-                throw new IllegalStateException("Chunky did not accept cancellation of the disposable task");
+            final Object blocked = startChunkyTask(api, worldName);
+            if (Boolean.TRUE.equals(blocked) || generationTaskActive(chunky, worldName)) {
+                throw new IllegalStateException("Chunky started a task while its admission hold was present");
             }
-            started = false;
-            waitForChunkyUnlock(chunkyPlugin, 0);
+            report("CHUNKY_ADMISSION_BLOCKED");
+            waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, holdFile, 0);
         } catch (final Throwable error) {
-            if (started && api != null) {
-                try {
-                    invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
-                } catch (final ReflectiveOperationException ignored) {
-                }
-            }
             finishFailure("chunky-lock", error);
             Bukkit.shutdown();
         }
     }
 
-    private void waitForChunkyUnlock(final Object chunkyPlugin, final int attempts) {
+    private Object startChunkyTask(final Object api, final String worldName) throws ReflectiveOperationException {
+        return invoke(api, "startTask",
+            new Class<?>[] {String.class, String.class, double.class, double.class,
+                double.class, double.class, String.class},
+            worldName, "square", 0.0D, 0.0D, 1024.0D, 1024.0D, "concentric");
+    }
+
+    private boolean generationTaskActive(final Object chunky, final String worldName)
+        throws ReflectiveOperationException {
+        final Object tasks = invoke(chunky, "getGenerationTasks");
+        if (!(tasks instanceof Map<?, ?> generationTasks)) {
+            throw new IllegalStateException("Chunky returned an invalid generation task map");
+        }
+        return generationTasks.containsKey(worldName);
+    }
+
+    private void waitForChunkyHoldRelease(final Object chunkyPlugin, final Object chunky, final Object api,
+                                          final String worldName, final Path holdFile, final int attempts) {
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            boolean started = false;
+            try {
+                if (Files.exists(holdFile)) {
+                    if (attempts >= 600) {
+                        throw new IllegalStateException("test guard did not clear the Chunky admission hold");
+                    }
+                    waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, holdFile, attempts + 1);
+                    return;
+                }
+                final Object accepted = startChunkyTask(api, worldName);
+                if (!Boolean.TRUE.equals(accepted)) {
+                    throw new IllegalStateException("Chunky did not admit a task after the hold was removed");
+                }
+                started = true;
+                if (!generationTaskActive(chunky, worldName)) {
+                    throw new IllegalStateException("Chunky accepted a task but did not register it");
+                }
+
+                final AutoCloseable activeLease = acquireChunkyLease(chunkyPlugin);
+                if (activeLease != null) {
+                    activeLease.close();
+                    throw new IllegalStateException("Paper acquired the task lock while Chunky was generating");
+                }
+
+                final Object cancelled = invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
+                if (!Boolean.TRUE.equals(cancelled)) {
+                    throw new IllegalStateException("Chunky did not accept cancellation of the disposable task");
+                }
+                started = false;
+                waitForChunkyUnlock(chunkyPlugin, 0,
+                    "CHUNKY_ADMISSION_BLOCKED_AND_RELEASED_AFTER_CANCEL");
+            } catch (final Throwable error) {
+                if (started) {
+                    try {
+                        invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
+                    } catch (final ReflectiveOperationException ignored) {
+                    }
+                }
+                finishFailure("chunky-lock", error);
+                Bukkit.shutdown();
+            }
+        }, 1L);
+    }
+
+    private void waitForChunkyUnlock(final Object chunkyPlugin, final int attempts, final String result) {
         Bukkit.getScheduler().runTaskLater(this, () -> {
             try {
                 final AutoCloseable lease = acquireChunkyLease(chunkyPlugin);
                 if (lease != null) {
                     lease.close();
-                    report("CHUNKY_LOCK_DENIED_DURING_TASK_AND_RELEASED_AFTER_CANCEL");
+                    report(result);
                     Bukkit.shutdown();
                     return;
                 }
                 if (attempts >= 600) {
                     throw new IllegalStateException("Chunky task lock stayed busy after task cancellation");
                 }
-                waitForChunkyUnlock(chunkyPlugin, attempts + 1);
+                waitForChunkyUnlock(chunkyPlugin, attempts + 1, result);
             } catch (final Throwable error) {
                 finishFailure("chunky-lock", error);
                 Bukkit.shutdown();

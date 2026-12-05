@@ -6,6 +6,11 @@ ticking while a restore attempt is temporarily unavailable.
 Chunk timings cover Paper's async chunk future, not a player connection or
 end-to-end network latency.
 
+The Paper CI job also starts FiestaChunky with a disposable admission-hold file.
+It checks that generation is rejected while the hold exists, then accepted
+after the guard clears it under the shared POSIX lock. A started task must keep
+Paper's region-offload lease busy until cancellation completes.
+
 ## Current result
 
 Both retry layers cap their delay at five seconds. In the 2026-11-24

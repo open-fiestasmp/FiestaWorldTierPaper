@@ -19,6 +19,7 @@ root=$(mktemp -d /tmp/fiesta-chunky-lock-paper-XXXXXX)
 server_dir="$root/server"
 server_pid=
 result_file="$root/result.log"
+hold_file="$root/guard/state"
 
 cleanup() {
   local status=$?
@@ -36,10 +37,20 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-mkdir -p "$server_dir/plugins"
+mkdir -p "$server_dir/plugins/Chunky" "$(dirname "$hold_file")"
 cp -- "$server_jar" "$server_dir/server.jar"
 cp -- "$plugin_jar" "$server_dir/plugins/FiestaTierE2E.jar"
 cp -- "$chunky_jar" "$server_dir/plugins/Chunky.jar"
+cat > "$server_dir/plugins/Chunky/config.yml" <<EOF
+version: 2
+language: en
+continue-on-restart: false
+force-load-existing-chunks: false
+silent: true
+update-interval: 15
+task-admission-hold-file: $hold_file
+EOF
+printf '%s\n' target > "$hold_file"
 cat > "$server_dir/eula.txt" <<'EOF'
 eula=true
 EOF
@@ -64,12 +75,28 @@ EOF
 (cd "$server_dir" && exec setsid timeout --kill-after=5s 120s nice -n 19 java \
   -XX:ActiveProcessorCount=2 -Xms512M -Xmx1G \
   -Dfiesta.test.mode=chunky-lock \
+  -Dfiesta.test.chunkyHold="$hold_file" \
   -Dfiesta.test.result="$result_file" \
   -jar server.jar nogui) > "$root/server.log" 2>&1 &
 server_pid=$!
 
+admission_released=0
 for _ in $(seq 1 600); do
-  if grep -Fq 'CHUNKY_LOCK_DENIED_DURING_TASK_AND_RELEASED_AFTER_CANCEL' "$result_file" 2>/dev/null; then
+  if grep -Fq 'CHUNKY_ADMISSION_BLOCKED' "$result_file" 2>/dev/null \
+      && [[ "$admission_released" -eq 0 ]]; then
+    python3 - "$hold_file" <<'PY'
+import fcntl
+import sys
+from pathlib import Path
+
+state = Path(sys.argv[1])
+with state.with_suffix(state.suffix + ".lock").open("a+b") as lock:
+    fcntl.lockf(lock, fcntl.LOCK_EX)
+    state.unlink()
+PY
+    admission_released=1
+  fi
+  if grep -Fq 'CHUNKY_ADMISSION_BLOCKED_AND_RELEASED_AFTER_CANCEL' "$result_file" 2>/dev/null; then
     break
   fi
   if grep -Fq 'FAILED:' "$result_file" 2>/dev/null; then
@@ -84,7 +111,7 @@ for _ in $(seq 1 600); do
   sleep 0.2
 done
 
-grep -Fq 'CHUNKY_LOCK_DENIED_DURING_TASK_AND_RELEASED_AFTER_CANCEL' "$result_file" || {
+grep -Fq 'CHUNKY_ADMISSION_BLOCKED_AND_RELEASED_AFTER_CANCEL' "$result_file" || {
   cat "$root/server.log" "$result_file" >&2
   echo "Chunky task-lock probe did not complete before timeout" >&2
   exit 1
@@ -98,4 +125,4 @@ if [[ "$server_status" -ne 0 ]]; then
   cat "$root/server.log" "$result_file" >&2
   exit "$server_status"
 fi
-echo "Patched Paper denied offload admission during an actual Chunky task and admitted it after cancellation."
+echo "Paper and Chunky honored the shared admission hold, then released task admission safely after cancellation."
