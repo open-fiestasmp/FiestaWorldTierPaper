@@ -124,15 +124,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Build the FiestaChunky Paper plugin
+      - name: Build the FiestaChunky Bukkit plugin
         working-directory: chunky
-        run: ./gradlew :chunky-paper:shadowJar
+        run: ./gradlew :chunky-bukkit:shadowJar
       - name: Verify Paper and FiestaChunky share task admission safely
         env:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
           PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
         run: |
-          CHUNKY_JAR=$(find "$GITHUB_WORKSPACE/chunky/paper/build/libs" -maxdepth 1 -type f -name 'Chunky-*.jar' -print -quit)
+          CHUNKY_JAR=$(find "$GITHUB_WORKSPACE/chunky/bukkit/build/libs" -maxdepth 1 -type f -name 'Chunky-Bukkit-*.jar' -print -quit)
           test -n "$CHUNKY_JAR"
           export CHUNKY_JAR
           tests/e2e/check-chunky-task-lock.sh

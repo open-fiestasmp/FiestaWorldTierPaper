@@ -3,7 +3,7 @@ set -euo pipefail
 
 : "${SERVER_JAR:?set SERVER_JAR to the patched Paper bundler JAR}"
 : "${PLUGIN_JAR:?set PLUGIN_JAR to tests/e2e/build/FiestaTierE2E.jar}"
-: "${CHUNKY_JAR:?set CHUNKY_JAR to the FiestaChunky Paper plugin JAR}"
+: "${CHUNKY_JAR:?set CHUNKY_JAR to the FiestaChunky Bukkit plugin JAR}"
 
 for file in "$SERVER_JAR" "$PLUGIN_JAR" "$CHUNKY_JAR"; do
   [[ "$file" = /* && -f "$file" && ! -L "$file" ]] || {
