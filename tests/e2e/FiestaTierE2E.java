@@ -121,7 +121,6 @@ public final class FiestaTierE2E extends JavaPlugin {
             if (fixtureWorld == null) {
                 throw new IllegalStateException("Chunky fixture world is missing");
             }
-            final String taskKey = fixtureWorld.getKey().toString();
             chunkyPlugin = Bukkit.getPluginManager().getPlugin("Chunky");
             if (chunkyPlugin == null || !Boolean.TRUE.equals(invoke(chunkyPlugin, "isEnabled"))) {
                 throw new IllegalStateException("Chunky did not load in the Paper fixture");
@@ -143,11 +142,11 @@ public final class FiestaTierE2E extends JavaPlugin {
                 throw new IllegalStateException("Chunky admission hold is missing from the fixture");
             }
             final Object blocked = startChunkyTask(api, worldName);
-            if (Boolean.TRUE.equals(blocked) || generationTaskActive(chunky, taskKey)) {
+            if (Boolean.TRUE.equals(blocked) || generationTaskActive(chunky, worldName)) {
                 throw new IllegalStateException("Chunky started a task while its admission hold was present");
             }
             report("CHUNKY_ADMISSION_BLOCKED");
-            waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, taskKey, holdFile, admissionLease, 0);
+            waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, holdFile, admissionLease, 0);
             admissionLease = null;
         } catch (final Throwable error) {
             if (admissionLease != null) {
@@ -178,7 +177,7 @@ public final class FiestaTierE2E extends JavaPlugin {
     }
 
     private void waitForChunkyHoldRelease(final Object chunkyPlugin, final Object chunky, final Object api,
-                                          final String worldName, final String taskKey, final Path holdFile,
+                                          final String worldName, final Path holdFile,
                                           final AutoCloseable admissionLease, final int attempts) {
         Bukkit.getScheduler().runTaskLater(this, () -> {
             boolean started = false;
@@ -187,7 +186,7 @@ public final class FiestaTierE2E extends JavaPlugin {
                     if (attempts >= 600) {
                         throw new IllegalStateException("test guard did not clear the Chunky admission hold");
                     }
-                    waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, taskKey, holdFile,
+                    waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, holdFile,
                         admissionLease, attempts + 1);
                     return;
                 }
@@ -197,7 +196,7 @@ public final class FiestaTierE2E extends JavaPlugin {
                     throw new IllegalStateException("Chunky did not admit a task after the hold was removed");
                 }
                 started = true;
-                if (!generationTaskActive(chunky, taskKey)) {
+                if (!generationTaskActive(chunky, worldName)) {
                     throw new IllegalStateException("Chunky accepted a task but did not register it");
                 }
 
