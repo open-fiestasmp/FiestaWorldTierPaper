@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: open-fiestasmp/FiestaChunky
-          ref: 21228b19e9e381afd0405742311576ac6eb3c259
+          ref: 2aca02b7a078f465ea5e3fa364a6fb7c4418cc5a
           path: chunky
           fetch-depth: 0
           persist-credentials: false
