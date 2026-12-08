@@ -114,6 +114,7 @@ public final class FiestaTierE2E extends JavaPlugin {
     private void runChunkyLockProbe() {
         Object chunkyPlugin = null;
         Object api = null;
+        AutoCloseable admissionLease = null;
         final String worldName = "world";
         try {
             final World fixtureWorld = Bukkit.getWorld(worldName);
@@ -128,11 +129,10 @@ public final class FiestaTierE2E extends JavaPlugin {
             final Object chunky = invoke(chunkyPlugin, "getChunky");
             api = invoke(chunky, "getApi");
 
-            final AutoCloseable idleLease = acquireChunkyLease(chunkyPlugin);
-            if (idleLease == null) {
+            admissionLease = acquireChunkyLease(chunkyPlugin);
+            if (admissionLease == null) {
                 throw new IllegalStateException("Paper could not acquire Chunky's idle task lock");
             }
-            idleLease.close();
 
             final String holdFileValue = System.getProperty("fiesta.test.chunkyHold");
             if (holdFileValue == null || holdFileValue.isBlank()) {
@@ -147,8 +147,15 @@ public final class FiestaTierE2E extends JavaPlugin {
                 throw new IllegalStateException("Chunky started a task while its admission hold was present");
             }
             report("CHUNKY_ADMISSION_BLOCKED");
-            waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, taskKey, holdFile, 0);
+            waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, taskKey, holdFile, admissionLease, 0);
+            admissionLease = null;
         } catch (final Throwable error) {
+            if (admissionLease != null) {
+                try {
+                    admissionLease.close();
+                } catch (final Exception ignored) {
+                }
+            }
             finishFailure("chunky-lock", error);
             Bukkit.shutdown();
         }
@@ -172,7 +179,7 @@ public final class FiestaTierE2E extends JavaPlugin {
 
     private void waitForChunkyHoldRelease(final Object chunkyPlugin, final Object chunky, final Object api,
                                           final String worldName, final String taskKey, final Path holdFile,
-                                          final int attempts) {
+                                          final AutoCloseable admissionLease, final int attempts) {
         Bukkit.getScheduler().runTaskLater(this, () -> {
             boolean started = false;
             try {
@@ -180,9 +187,11 @@ public final class FiestaTierE2E extends JavaPlugin {
                     if (attempts >= 600) {
                         throw new IllegalStateException("test guard did not clear the Chunky admission hold");
                     }
-                    waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, taskKey, holdFile, attempts + 1);
+                    waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, taskKey, holdFile,
+                        admissionLease, attempts + 1);
                     return;
                 }
+                admissionLease.close();
                 final Object accepted = startChunkyTask(api, worldName);
                 if (!Boolean.TRUE.equals(accepted)) {
                     throw new IllegalStateException("Chunky did not admit a task after the hold was removed");
@@ -211,6 +220,10 @@ public final class FiestaTierE2E extends JavaPlugin {
                         invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
                     } catch (final ReflectiveOperationException ignored) {
                     }
+                }
+                try {
+                    admissionLease.close();
+                } catch (final Exception ignored) {
                 }
                 finishFailure("chunky-lock", error);
                 Bukkit.shutdown();
