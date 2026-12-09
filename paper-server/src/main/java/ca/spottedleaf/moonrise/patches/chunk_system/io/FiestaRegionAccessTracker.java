@@ -11,6 +11,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -23,6 +24,9 @@ public final class FiestaRegionAccessTracker {
     private static final Logger LOGGER = Logger.getLogger(FiestaRegionAccessTracker.class.getName());
     private static final long WRITE_INTERVAL_MILLIS = configuredWriteIntervalMillis();
     private static final long RETRY_INTERVAL_MILLIS = configuredRetryIntervalMillis();
+    private static final Set<PosixFilePermission> PRIVATE_FILE_PERMISSIONS = Set.of(
+        PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE
+    );
     private static final ConcurrentHashMap<RegionKey, Long> LAST_ACCESS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<RegionKey, Long> LAST_PERSISTED = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Path, Long> UNHEALTHY_ROOTS = new ConcurrentHashMap<>();
@@ -130,18 +134,26 @@ public final class FiestaRegionAccessTracker {
         if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
             return 0L;
         }
-        if (Files.isSymbolicLink(marker) || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
-            || Files.size(marker) > 32L) {
+        if (Files.isSymbolicLink(marker) || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Unsafe Fiesta region access marker: " + marker);
         }
-        final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(marker, LinkOption.NOFOLLOW_LINKS);
-        if (permissions.stream().anyMatch(permission -> switch (permission) {
-            case GROUP_READ, GROUP_WRITE, GROUP_EXECUTE, OTHERS_READ, OTHERS_WRITE, OTHERS_EXECUTE -> true;
-            default -> false;
-        })) {
-            throw new IOException("Fiesta region access marker permissions are too broad: " + marker);
+        restrictLegacyMarkerPermissions(key, marker);
+
+        final String value;
+        try (final FileChannel channel = FileChannel.open(marker, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (channel.size() > 32L) {
+                throw new IOException("Unsafe Fiesta region access marker: " + marker);
+            }
+            final ByteBuffer data = ByteBuffer.allocate(33);
+            while (data.hasRemaining() && channel.read(data) >= 0) {
+                // Read at most one byte beyond the accepted marker size.
+            }
+            if (data.position() > 32) {
+                throw new IOException("Unsafe Fiesta region access marker: " + marker);
+            }
+            data.flip();
+            value = java.nio.charset.StandardCharsets.US_ASCII.decode(data).toString().trim();
         }
-        final String value = Files.readString(marker).trim();
         try {
             final long timestamp = Long.parseLong(value);
             if (timestamp <= 0L) {
@@ -151,6 +163,29 @@ public final class FiestaRegionAccessTracker {
             return timestamp > now + TimeUnit.MINUTES.toMillis(5) ? now : timestamp;
         } catch (final NumberFormatException ex) {
             throw new IOException("Invalid Fiesta region access timestamp: " + marker, ex);
+        }
+    }
+
+    private static void restrictLegacyMarkerPermissions(final RegionKey key, final Path marker) throws IOException {
+        final Path root = key.dimensionRoot;
+        final Path worldTier = root.resolve(".world-tier");
+        final Path accessDirectory = worldTier.resolve("access");
+        final UserPrincipal owner = Files.getOwner(root, LinkOption.NOFOLLOW_LINKS);
+        if (!owner.equals(Files.getOwner(worldTier, LinkOption.NOFOLLOW_LINKS))
+            || !owner.equals(Files.getOwner(accessDirectory, LinkOption.NOFOLLOW_LINKS))
+            || !owner.equals(Files.getOwner(marker, LinkOption.NOFOLLOW_LINKS))) {
+            throw new IOException("Fiesta region access marker owner does not match its private directories: " + marker);
+        }
+        final Object linkCount = Files.getAttribute(marker, "unix:nlink", LinkOption.NOFOLLOW_LINKS);
+        if (!(linkCount instanceof Number count) || count.longValue() != 1L) {
+            throw new IOException("Fiesta region access marker is not a single-link file: " + marker);
+        }
+        final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(marker, LinkOption.NOFOLLOW_LINKS);
+        if (!permissions.equals(PRIVATE_FILE_PERMISSIONS)) {
+            Files.setAttribute(marker, "posix:permissions", PRIVATE_FILE_PERMISSIONS, LinkOption.NOFOLLOW_LINKS);
+        }
+        if (!Files.getPosixFilePermissions(marker, LinkOption.NOFOLLOW_LINKS).equals(PRIVATE_FILE_PERMISSIONS)) {
+            throw new IOException("Could not restrict Fiesta region access marker permissions: " + marker);
         }
     }
 

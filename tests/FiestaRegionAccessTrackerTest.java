@@ -16,6 +16,8 @@ public final class FiestaRegionAccessTrackerTest {
         final int regionZ = 2;
         final Path marker = dimension.resolve(".world-tier/access/r.-1.2.touch");
         Path recoveryDimension = null;
+        Path legacyDimension = null;
+        Path linkedDimension = null;
 
         try {
             require(!FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L),
@@ -50,6 +52,36 @@ public final class FiestaRegionAccessTrackerTest {
             require(Files.isRegularFile(accessDirectory.resolve("r.0.0.touch")),
                 "the recovery attempt must persist the region access timestamp");
 
+            legacyDimension = Files.createTempDirectory("fiesta-access-legacy-");
+            final Path legacyAccess = legacyDimension.resolve(".world-tier/access");
+            Files.createDirectories(legacyAccess);
+            Files.setPosixFilePermissions(legacyDimension.resolve(".world-tier"), PosixFilePermissions.fromString("rwx------"));
+            Files.setPosixFilePermissions(legacyAccess, PosixFilePermissions.fromString("rwx------"));
+            final Path legacyMarker = legacyAccess.resolve("r.0.0.touch");
+            final long legacyTimestamp = System.currentTimeMillis() - 10_000L;
+            Files.writeString(legacyMarker, Long.toString(legacyTimestamp) + "\n");
+            Files.setPosixFilePermissions(legacyMarker, PosixFilePermissions.fromString("rw-rw-r--"));
+            require(FiestaRegionAccessTracker.isCold(legacyDimension, 0, 0, 1_000L, legacyTimestamp + 2_000L),
+                "a valid restored marker with legacy permissions must remain eligible");
+            require(Files.getPosixFilePermissions(legacyMarker).equals(PosixFilePermissions.fromString("rw-------")),
+                "a safe restored marker must be normalized to owner-only permissions");
+            require(FiestaRegionAccessTracker.isTrackingHealthy(legacyDimension),
+                "normalizing a valid restored marker must keep tracking healthy");
+
+            linkedDimension = Files.createTempDirectory("fiesta-access-linked-");
+            final Path linkedAccess = linkedDimension.resolve(".world-tier/access");
+            Files.createDirectories(linkedAccess);
+            Files.setPosixFilePermissions(linkedDimension.resolve(".world-tier"), PosixFilePermissions.fromString("rwx------"));
+            Files.setPosixFilePermissions(linkedAccess, PosixFilePermissions.fromString("rwx------"));
+            final Path linkedMarker = linkedAccess.resolve("r.0.0.touch");
+            Files.writeString(linkedMarker, Long.toString(legacyTimestamp) + "\n");
+            Files.setPosixFilePermissions(linkedMarker, PosixFilePermissions.fromString("rw-rw-r--"));
+            Files.createLink(linkedAccess.resolve("marker-alias"), linkedMarker);
+            require(!FiestaRegionAccessTracker.isCold(linkedDimension, 0, 0, 1_000L, legacyTimestamp + 2_000L),
+                "a hard-linked marker must fail closed");
+            require(Files.getPosixFilePermissions(linkedMarker).equals(PosixFilePermissions.fromString("rw-rw-r--")),
+                "a hard-linked marker must not have its permissions changed");
+
             Files.writeString(marker, "invalid\n");
             require(!FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L, timestamp + 100_000L),
                 "corrupt access history must fail closed");
@@ -59,6 +91,12 @@ public final class FiestaRegionAccessTrackerTest {
             try {
                 if (recoveryDimension != null) {
                     deleteTree(recoveryDimension);
+                }
+                if (legacyDimension != null) {
+                    deleteTree(legacyDimension);
+                }
+                if (linkedDimension != null) {
+                    deleteTree(linkedDimension);
                 }
             } finally {
                 deleteTree(dimension);
