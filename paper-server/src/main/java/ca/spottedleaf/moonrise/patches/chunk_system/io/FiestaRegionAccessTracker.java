@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit;
 public final class FiestaRegionAccessTracker {
 
     private static final Logger LOGGER = Logger.getLogger(FiestaRegionAccessTracker.class.getName());
+    private static final boolean TRACKING_ENABLED = Boolean.parseBoolean(
+        System.getProperty("fiesta.worldTier.accessTrackingEnabled", "false"));
     private static final long WRITE_INTERVAL_MILLIS = configuredWriteIntervalMillis();
     private static final long RETRY_INTERVAL_MILLIS = configuredRetryIntervalMillis();
     private static final Set<PosixFilePermission> PRIVATE_FILE_PERMISSIONS = Set.of(
@@ -53,6 +55,9 @@ public final class FiestaRegionAccessTracker {
 
     /** Record a read/write request before it waits for the region I/O lease. */
     public static void recordAccess(final Path dimensionRoot, final int regionX, final int regionZ) {
+        if (!TRACKING_ENABLED) {
+            return;
+        }
         final Path root = dimensionRoot.toAbsolutePath().normalize();
         final RegionKey key = new RegionKey(root, regionX, regionZ);
         final long now = System.currentTimeMillis();
@@ -88,7 +93,7 @@ public final class FiestaRegionAccessTracker {
 
     public static boolean isCold(final Path dimensionRoot, final int regionX, final int regionZ,
                                   final long coldAgeMillis, final long nowMillis) {
-        if (coldAgeMillis <= 0L || nowMillis <= 0L) {
+        if (!TRACKING_ENABLED || coldAgeMillis <= 0L || nowMillis <= 0L) {
             return false;
         }
         final Path root = dimensionRoot.toAbsolutePath().normalize();
@@ -109,7 +114,7 @@ public final class FiestaRegionAccessTracker {
     }
 
     public static boolean isTrackingHealthy(final Path dimensionRoot) {
-        return !UNHEALTHY_ROOTS.containsKey(dimensionRoot.toAbsolutePath().normalize());
+        return TRACKING_ENABLED && !UNHEALTHY_ROOTS.containsKey(dimensionRoot.toAbsolutePath().normalize());
     }
 
     private static boolean mayTrack(final Path root, final long now) {

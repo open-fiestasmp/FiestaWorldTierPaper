@@ -64,17 +64,15 @@ command/config paths and timeout can be overridden with these JVM properties:
 -Dfiesta.worldTier.journalLookupEnabled=true
 -Dfiesta.worldTier.restoreTimeoutSeconds=300
 -Dfiesta.worldTier.offloadTimeoutSeconds=3600
--Dfiesta.worldTier.accessWriteIntervalMillis=60000
--Dfiesta.worldTier.accessRetryMillis=60000
 ```
 
-Paper records region-level shared-I/O use in an atomically replaced timestamp
-under `<dimension-root>/.world-tier/access/`. It syncs a first touch and
-throttles repeated writes to the configured interval. An access-marker error
-keeps that dimension hot; after the retry interval, the next region access
-tries to write a fresh marker before tracking is re-enabled. Missing or invalid
-history is treated as hot. The companion `catalog` command seeds existing
-local regions conservatively, and `candidates` provides a dry-run list using
+When access tracking is enabled, Paper records region-level shared-I/O use in
+an atomically replaced timestamp under `<dimension-root>/.world-tier/access/`.
+It syncs a first touch and throttles repeated writes to the configured interval.
+An access-marker error keeps that dimension hot; after the retry interval, the
+next region access tries to write a fresh marker before tracking is re-enabled.
+Missing or invalid history is treated as hot. The companion `catalog` command
+seeds existing local regions conservatively, and `candidates` provides a dry-run list using
 the configured age and `protected_regions`. The `plan` command estimates
 complete local bundles against the configured byte budget and advisory Luna
 quota; it does not start a live-region offload. Before measuring quota, it
@@ -85,6 +83,13 @@ staged offload checks cold age under Paper's lease before and after upload.
 The Paper scheduler reads the validated `cold_age_days` from this plan output
 and passes the corresponding millisecond age to the leased offload API, keeping
 the final age check aligned with the CLI configuration.
+
+Access tracking is disabled by default. Set
+`-Dfiesta.worldTier.accessTrackingEnabled=true` only when preparing to use cold
+candidate selection. This enables access-marker reads and writes; it does not
+enable the scheduler or region eviction. With tracking disabled, region I/O
+does not create access metadata, and no region is considered cold. The access
+write and retry interval properties apply only when tracking is enabled.
 
 The command validates the marker's dimension, coordinates, state, and manifest hash,
 checks the configured world root, verifies the complete downloaded bundle,

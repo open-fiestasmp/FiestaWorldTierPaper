@@ -52,8 +52,8 @@ helpers:
 - `paper-server/src/main/java/.../FiestaRegionOffloader.java` invokes and
   validates the companion offload command.
 - `paper-server/src/main/java/.../FiestaRegionAccessTracker.java` records
-  synced, region-level read/write timestamps and fails closed on unknown or
-  invalid history.
+  synced, region-level read/write timestamps when explicitly enabled; it is
+  off by default and fails closed on unknown or invalid history.
 - `paper-server/src/main/java/.../FiestaWorldTierScheduler.java` runs the
   planner off-thread and asks for up to eight cold candidates. Idle-only mode
   is the default; explicit online mode relies on Paper's per-region checks.
@@ -109,14 +109,25 @@ needed):
 -Dfiesta.worldTier.journalLookupEnabled=true
 -Dfiesta.worldTier.restoreTimeoutSeconds=300
 -Dfiesta.worldTier.offloadTimeoutSeconds=3600
--Dfiesta.worldTier.accessWriteIntervalMillis=60000
--Dfiesta.worldTier.accessRetryMillis=60000
 ```
 
 The config must be a regular file with mode `0600`; the SSH identity and pinned
 `known_hosts` file stay outside the world directory. See
 [`docs/paper-storage-integration.md`](docs/paper-storage-integration.md) and
 the companion repository's example configuration.
+
+Access tracking is off unless `-Dfiesta.worldTier.accessTrackingEnabled=true`
+is set. That property records recency metadata for candidate selection; it does
+not enable the scheduler or region eviction. Leave it unset when only testing
+restore and recovery. The write and retry intervals apply only when tracking is
+enabled. To prepare for cold candidate selection, configure the following
+properties explicitly; eviction still needs its separate scheduler settings:
+
+```text
+-Dfiesta.worldTier.accessTrackingEnabled=true
+-Dfiesta.worldTier.accessWriteIntervalMillis=60000
+-Dfiesta.worldTier.accessRetryMillis=60000
+```
 
 Markers live at
 `<dimension-root>/.world-tier/remote/r.<region-x>.<region-z>.json`. The marker

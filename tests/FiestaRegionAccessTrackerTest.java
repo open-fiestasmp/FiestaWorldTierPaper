@@ -8,6 +8,7 @@ import java.util.Comparator;
 public final class FiestaRegionAccessTrackerTest {
 
     public static void main(final String[] args) throws Exception {
+        System.setProperty("fiesta.worldTier.accessTrackingEnabled", "true");
         System.setProperty("fiesta.worldTier.accessRetryMillis", "1000");
         java.util.logging.Logger.getLogger(FiestaRegionAccessTracker.class.getName())
             .setLevel(java.util.logging.Level.OFF);
