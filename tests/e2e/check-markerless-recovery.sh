@@ -34,7 +34,9 @@ fi
 crash_restart=${FIESTA_TEST_CRASH_RESTART:-0}
 case "$crash_restart" in 0|1) ;; *) echo "FIESTA_TEST_CRASH_RESTART must be 0 or 1" >&2; exit 2 ;; esac
 failure_exit_code=${FIESTA_TEST_FAILURE_EXIT_CODE:-75}
-case "$failure_exit_code" in 1|75) ;; *) echo "FIESTA_TEST_FAILURE_EXIT_CODE must be 1 or 75" >&2; exit 2 ;; esac
+case "$failure_exit_code" in 1|28|75) ;; *) echo "FIESTA_TEST_FAILURE_EXIT_CODE must be 1, 28, or 75" >&2; exit 2 ;; esac
+partial_restore=${FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE:-0}
+case "$partial_restore" in 0|1) ;; *) echo "FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE must be 0 or 1" >&2; exit 2 ;; esac
 permanent_window=${FIESTA_TEST_PERMANENT_WINDOW_SECONDS:-0}
 case "$permanent_window" in
   0) ;;
@@ -81,6 +83,10 @@ if [[ "$crash_restart" == 1 && "$permanent_window" != 0 ]]; then
   echo "FIESTA_TEST_PERMANENT_WINDOW_SECONDS cannot be combined with FIESTA_TEST_CRASH_RESTART" >&2
   exit 2
 fi
+if [[ "$partial_restore" == 1 && ( "$failure_exit_code" != 28 || "$rich" == 1 || "$crash_restart" == 1 || "$restore_delay_seconds" != 0 ) ]]; then
+  echo "partial restore mode requires exit code 28 without rich data, crash restart, or restore delay" >&2
+  exit 2
+fi
 if [[ "$client_mode" == 1 && "$crash_restart" == 1 ]]; then
   echo "FIESTA_TEST_CLIENT cannot be combined with FIESTA_TEST_CRASH_RESTART" >&2
   exit 2
@@ -90,6 +96,7 @@ if [[ "$client_mode" == 1 && ( ! -f "$repo_root/tests/e2e/client/probe.js" || ! 
   exit 2
 fi
 export FIESTA_TEST_FAILURE_EXIT_CODE="$failure_exit_code"
+export FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE="$partial_restore"
 
 cleanup() {
   local status=$?
@@ -167,6 +174,9 @@ if [[ "$rich" == 1 ]]; then
 else
   bundle_members=(region/r.10.10.mca)
 fi
+if [[ "$partial_restore" == 1 ]]; then
+  test "$(stat -c %s "$server_dir/world/region/r.10.10.mca")" -gt 64
+fi
 for member in "${bundle_members[@]}"; do
   test -s "$server_dir/world/$member"
   mkdir -p "$root/remote/$(dirname -- "$member")"
@@ -217,6 +227,10 @@ case "$operation" in
         printf '%s\n' "$child" >> "$root/restore-child-pids"
         wait "$child"
       fi
+      if [ "${FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE:-0}" = 1 ]; then
+        mkdir -p "$dimension_root/region"
+        head -c 64 "$root/remote/region/r.10.10.mca" > "$dimension_root/region/r.10.10.mca"
+      fi
       exit "${FIESTA_TEST_FAILURE_EXIT_CODE:-75}"
     fi
     if [ "$region_x" != 10 ] || [ "$region_z" != 10 ] || [ "$(cat "$root/state")" != REMOTE ]; then
@@ -231,6 +245,10 @@ case "$operation" in
       mkdir -p "$dimension_root/$(dirname -- "$member")"
       cp -- "$root/remote/$member" "$dimension_root/$member"
     done
+    for member in $members; do
+      cmp -s "$root/remote/$member" "$dimension_root/$member" || exit 74
+    done
+    : > "$root/restored-bundle-matched"
     printf 'LOCAL\n' > "$root/state"
     printf 'LOCAL\n'
     ;;
@@ -275,8 +293,30 @@ wait_for_outage_gate() {
     sleep 0.2
   done
   test -f "$root/outage-ready"
+  if [[ "$partial_restore" == 0 ]]; then
+    for member in "${bundle_members[@]}"; do
+      test ! -e "$server_dir/world/$member"
+    done
+    test ! -e "$marker"
+    test "$(cat "$root/state")" = REMOTE
+  fi
+}
+
+assert_restore_pending() {
+  local member local_path
   for member in "${bundle_members[@]}"; do
-    test ! -e "$server_dir/world/$member"
+    local_path="$server_dir/world/$member"
+    if [[ "$partial_restore" == 1 && "$member" == region/r.10.10.mca ]]; then
+      test -s "$local_path"
+      test "$(stat -c %s "$local_path")" -eq 64
+      cmp -n 64 "$root/remote/$member" "$local_path"
+      if cmp -s "$root/remote/$member" "$local_path"; then
+        echo "partial region unexpectedly matches the remote source before recovery" >&2
+        exit 1
+      fi
+    else
+      test ! -e "$local_path"
+    fi
   done
   test ! -e "$marker"
   test "$(cat "$root/state")" = REMOTE
@@ -313,14 +353,17 @@ for _ in $(seq 1 150); do
     echo "Paper exited while markerless restore was unavailable" >&2
     exit 1
   fi
-  for member in "${bundle_members[@]}"; do
-    test ! -e "$server_dir/world/$member"
-  done
-  test ! -e "$marker"
+  if [[ "$partial_restore" == 0 ]]; then
+    for member in "${bundle_members[@]}"; do
+      test ! -e "$server_dir/world/$member"
+    done
+    test ! -e "$marker"
+  fi
   sleep 0.2
 done
 attempts=$(wc -l < "$root/attempts")
 test "$attempts" -ge 2
+assert_restore_pending
 if [[ "$client_mode" == 1 ]] && ! kill -0 "$client_pid" 2>/dev/null; then
   cat "$root/client-process.log" "$root/client-results.log" >&2
   echo "loopback client disconnected while the marked chunk was unavailable" >&2
@@ -337,11 +380,7 @@ if (( permanent_window > 0 )); then
       echo "Paper exited while the restore kept failing" >&2
       exit 1
     fi
-    for member in "${bundle_members[@]}"; do
-      test ! -e "$server_dir/world/$member"
-    done
-    test ! -e "$marker"
-    test "$(cat "$root/state")" = REMOTE
+    assert_restore_pending
     sleep 0.2
   done
   attempts=$(wc -l < "$root/attempts")
@@ -403,11 +442,7 @@ if [[ "$crash_restart" == 1 ]]; then
     exit 1
   fi
 fi
-for member in "${bundle_members[@]}"; do
-  test ! -e "$server_dir/world/$member"
-done
-test ! -e "$marker"
-test "$(cat "$root/state")" = REMOTE
+assert_restore_pending
 touch "$root/allow-restore"
 
 set +e
@@ -425,6 +460,7 @@ fi
 for member in "${bundle_members[@]}"; do
   test -s "$server_dir/world/$member"
 done
+test -f "$root/restored-bundle-matched"
 test ! -e "$marker"
 test "$(cat "$root/state")" = LOCAL
 
@@ -452,7 +488,9 @@ if [[ "$crash_restart" == 1 ]]; then
     "$attempts" "$attempts_after_restart"
 fi
 
-if (( permanent_window > 0 )); then
+if [[ "$partial_restore" == 1 ]]; then
+  printf 'Disk-full retry kept the partial region unavailable; the loopback client received the chunk only after a byte-matched restore.\n'
+elif (( permanent_window > 0 )); then
   printf 'Permanent restore failure stayed pending for %s seconds after %s failed attempts, then recovered.\n' \
     "$permanent_window" "$attempts"
 elif [[ "$rich" == 1 ]]; then
