@@ -47,6 +47,32 @@ case "$permanent_window" in
     fi
     ;;
 esac
+restore_timeout_seconds=${FIESTA_TEST_RESTORE_TIMEOUT_SECONDS:-60}
+case "$restore_timeout_seconds" in
+  ''|*[!0-9]*) echo "FIESTA_TEST_RESTORE_TIMEOUT_SECONDS must be an integer from 1 to 7200" >&2; exit 2 ;;
+  *)
+    restore_timeout_seconds=$((10#$restore_timeout_seconds))
+    if (( restore_timeout_seconds < 1 || restore_timeout_seconds > 7200 )); then
+      echo "FIESTA_TEST_RESTORE_TIMEOUT_SECONDS must be an integer from 1 to 7200" >&2
+      exit 2
+    fi
+    ;;
+esac
+restore_delay_seconds=${FIESTA_TEST_RESTORE_DELAY_SECONDS:-0}
+case "$restore_delay_seconds" in
+  ''|*[!0-9]*) echo "FIESTA_TEST_RESTORE_DELAY_SECONDS must be 0 or an integer from 1 to 120" >&2; exit 2 ;;
+  *)
+    restore_delay_seconds=$((10#$restore_delay_seconds))
+    if (( restore_delay_seconds > 120 )); then
+      echo "FIESTA_TEST_RESTORE_DELAY_SECONDS must be 0 or an integer from 1 to 120" >&2
+      exit 2
+    fi
+    ;;
+esac
+if (( restore_delay_seconds > 0 && restore_delay_seconds <= restore_timeout_seconds )); then
+  echo "FIESTA_TEST_RESTORE_DELAY_SECONDS must exceed FIESTA_TEST_RESTORE_TIMEOUT_SECONDS" >&2
+  exit 2
+fi
 if [[ "$crash_restart" == 1 && "$rich" != 1 ]]; then
   echo "FIESTA_TEST_CRASH_RESTART requires FIESTA_TEST_RICH=1" >&2
   exit 2
@@ -151,6 +177,7 @@ printf 'REMOTE\n' > "$root/state"
 printf '{}\n' > "$root/tier-test-config.json"
 chmod 600 "$root/tier-test-config.json"
 : > "$root/attempts"
+printf '%s\n' "$restore_delay_seconds" > "$root/restore-delay-seconds"
 
 cat > "$root/restore-command.sh" <<'EOF'
 #!/bin/sh
@@ -183,6 +210,13 @@ case "$operation" in
   recover-region)
     printf 'recover-region %s %s\n' "$region_x" "$region_z" >> "$root/attempts"
     if [ ! -e "$root/allow-restore" ]; then
+      delay=$(cat "$root/restore-delay-seconds")
+      if [ "$delay" -gt 0 ]; then
+        sleep "$delay" &
+        child=$!
+        printf '%s\n' "$child" >> "$root/restore-child-pids"
+        wait "$child"
+      fi
       exit "${FIESTA_TEST_FAILURE_EXIT_CODE:-75}"
     fi
     if [ "$region_x" != 10 ] || [ "$region_z" != 10 ] || [ "$(cat "$root/state")" != REMOTE ]; then
@@ -225,7 +259,7 @@ start_outage_server() {
     -Dfiesta.worldTier.command="$root/restore-command.sh" \
     -Dfiesta.worldTier.config="$root/tier-test-config.json" \
     -Dfiesta.worldTier.journalLookupEnabled=true \
-    -Dfiesta.worldTier.restoreTimeoutSeconds=60 \
+    -Dfiesta.worldTier.restoreTimeoutSeconds="$restore_timeout_seconds" \
     -jar server.jar nogui) > "$server_log" 2>&1 &
   server_pid=$!
 }
@@ -317,6 +351,17 @@ if (( permanent_window > 0 )); then
   fi
   grep -Fq 'OUTAGE_SERVER_ALIVE_AND_LOCAL_CHUNK_LOADED' "$root/outage-result.log"
   grep -Fq 'retrying in' "$root/outage-server.log"
+  if (( restore_delay_seconds > restore_timeout_seconds )); then
+    sleep "$((restore_timeout_seconds + 1))"
+    if [[ -f "$root/restore-child-pids" ]]; then
+      while IFS= read -r child; do
+        if kill -0 "$child" 2>/dev/null; then
+          child_state=$(ps -o stat= -p "$child" 2>/dev/null | tr -d ' ' || true)
+          case "$child_state" in ''|Z*) ;; *) echo "a timed-out restore helper child is still running" >&2; exit 1 ;; esac
+        fi
+      done < "$root/restore-child-pids"
+    fi
+  fi
 fi
 if [[ "$crash_restart" == 1 ]]; then
   if [[ "$attempts" -gt 6 ]]; then

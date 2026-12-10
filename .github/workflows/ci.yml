@@ -105,6 +105,14 @@ jobs:
           FIESTA_TEST_FAILURE_EXIT_CODE: '1'
           FIESTA_TEST_PERMANENT_WINDOW_SECONDS: '22'
         run: tests/e2e/check-markerless-recovery.sh
+      - name: Keep Paper safe when the restore helper times out
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+          FIESTA_TEST_RESTORE_TIMEOUT_SECONDS: '1'
+          FIESTA_TEST_RESTORE_DELAY_SECONDS: '5'
+          FIESTA_TEST_PERMANENT_WINDOW_SECONDS: '22'
+        run: tests/e2e/check-markerless-recovery.sh
       - name: Verify full region bundle survives an unavailable restore
         env:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
