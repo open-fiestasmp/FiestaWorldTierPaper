@@ -223,7 +223,8 @@ case "$operation" in
       if [ "$delay" -gt 0 ]; then
         sleep "$delay" &
         child=$!
-        printf '%s\n' "$child" >> "$root/restore-child-pids"
+        child_start=$(awk '{print $22}' "/proc/$child/stat")
+        printf '%s %s\n' "$child" "$child_start" >> "$root/restore-child-pids"
         wait "$child"
       fi
       if [ "$(cat "$root/partial-restore")" = 1 ]; then
@@ -392,10 +393,19 @@ if (( permanent_window > 0 )); then
   if (( restore_delay_seconds > restore_timeout_seconds )); then
     sleep "$((restore_timeout_seconds + 1))"
     if [[ -f "$root/restore-child-pids" ]]; then
-      while IFS= read -r child; do
-        if kill -0 "$child" 2>/dev/null; then
-          child_state=$(ps -o stat= -p "$child" 2>/dev/null | tr -d ' ' || true)
-          case "$child_state" in ''|Z*) ;; *) echo "a timed-out restore helper child is still running" >&2; exit 1 ;; esac
+      while read -r child child_start; do
+        if [[ -r "/proc/$child/stat" ]]; then
+          current_start=$(awk '{print $22}' "/proc/$child/stat")
+          if [[ "$current_start" == "$child_start" ]]; then
+            child_state=$(ps -o stat= -p "$child" 2>/dev/null | tr -d ' ' || true)
+            case "$child_state" in
+              ''|Z*) ;;
+              *)
+                echo "timed-out restore helper child $child is still running: $(ps -o stat=,cmd= -p "$child" 2>/dev/null)" >&2
+                exit 1
+                ;;
+            esac
+          fi
         fi
       done < "$root/restore-child-pids"
     fi
