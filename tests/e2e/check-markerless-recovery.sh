@@ -374,6 +374,7 @@ if [[ "$client_mode" == 1 ]] && grep -Eq 'TARGET_CHUNK_PACKET:.*:320,320' "$root
   exit 1
 fi
 if (( permanent_window > 0 )); then
+  attempts_before_window=$(wc -l < "$root/attempts")
   end=$((SECONDS + permanent_window))
   while (( SECONDS < end )); do
     if ! kill -0 "$server_pid" 2>/dev/null; then
@@ -384,8 +385,9 @@ if (( permanent_window > 0 )); then
     sleep 0.2
   done
   attempts=$(wc -l < "$root/attempts")
-  if [[ "$attempts" -lt 3 || "$attempts" -gt 8 ]]; then
-    echo "expected 3 to 8 backoff-limited attempts during the permanent failure, found $attempts" >&2
+  window_attempts=$((attempts - attempts_before_window))
+  if [[ "$window_attempts" -lt 3 || "$window_attempts" -gt 8 ]]; then
+    echo "expected 3 to 8 backoff-limited attempts during the permanent failure window, found $window_attempts" >&2
     exit 1
   fi
   grep -Fq 'OUTAGE_SERVER_ALIVE_AND_LOCAL_CHUNK_LOADED' "$root/outage-result.log"
@@ -500,8 +502,8 @@ fi
 if [[ "$partial_restore" == 1 ]]; then
   printf 'Disk-full retry kept the partial region unavailable; the loopback client received the chunk only after a byte-matched restore.\n'
 elif (( permanent_window > 0 )); then
-  printf 'Permanent restore failure stayed pending for %s seconds after %s failed attempts, then recovered.\n' \
-    "$permanent_window" "$attempts"
+  printf 'Permanent restore failure stayed pending for %s seconds after %s retries during the window, then recovered.\n' \
+    "$permanent_window" "$window_attempts"
 elif [[ "$rich" == 1 ]]; then
   printf 'Full-data markerless recovery passed after %s failed attempts.\n' "$attempts"
 else
