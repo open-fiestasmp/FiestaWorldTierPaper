@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 : "${SERVER_JAR:?set SERVER_JAR to the patched Paper bundler JAR}"
 : "${PLUGIN_JAR:?set PLUGIN_JAR to tests/e2e/build/FiestaTierE2E.jar}"
@@ -18,6 +18,8 @@ root=$(mktemp -d /tmp/fiesta-markerless-paper-XXXXXX)
 server_dir="$root/server"
 server_pid=
 client_pid=
+failure_line=
+failure_command=
 keep_root=${FIESTA_TEST_KEEP_ROOT:-0}
 rich=${FIESTA_TEST_RICH:-0}
 case "$keep_root" in 0|1) ;; *) echo "FIESTA_TEST_KEEP_ROOT must be 0 or 1" >&2; exit 2 ;; esac
@@ -98,6 +100,21 @@ fi
 cleanup() {
   local status=$?
   trap - EXIT HUP INT TERM
+  if [[ "$status" -ne 0 ]]; then
+    printf 'test failed at line %s: %s\n' "${failure_line:-unknown}" "${failure_command:-unknown}" >&2
+    for log in "$root/seed-server.log" "$root/outage-server.log" "$root/client-process.log" "$root/client-results.log"; do
+      if [[ -s "$log" ]]; then
+        printf '\n--- %s ---\n' "${log##*/}" >&2
+        tail -n 80 "$log" >&2
+      fi
+    done
+    if [[ -f "$root/attempts" ]]; then
+      printf '\nrestore attempts: %s\n' "$(wc -l < "$root/attempts")" >&2
+    fi
+    if [[ -f "$root/state" ]]; then
+      printf 'journal state: %s\n' "$(cat "$root/state")" >&2
+    fi
+  fi
   if [[ -n "$client_pid" ]] && kill -0 "$client_pid" 2>/dev/null; then
     kill -TERM "$client_pid" 2>/dev/null || true
     wait "$client_pid" 2>/dev/null || true
@@ -113,6 +130,7 @@ cleanup() {
   fi
   exit "$status"
 }
+trap 'failure_line=$LINENO; failure_command=$BASH_COMMAND' ERR
 trap cleanup EXIT HUP INT TERM
 
 mkdir -p "$server_dir/plugins" "$root/remote"
