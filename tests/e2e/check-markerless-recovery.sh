@@ -95,9 +95,6 @@ if [[ "$client_mode" == 1 && ( ! -f "$repo_root/tests/e2e/client/probe.js" || ! 
   echo "FIESTA_TEST_CLIENT requires the tests/e2e/client dependencies" >&2
   exit 2
 fi
-export FIESTA_TEST_FAILURE_EXIT_CODE="$failure_exit_code"
-export FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE="$partial_restore"
-
 cleanup() {
   local status=$?
   trap - EXIT HUP INT TERM
@@ -188,6 +185,8 @@ printf '{}\n' > "$root/tier-test-config.json"
 chmod 600 "$root/tier-test-config.json"
 : > "$root/attempts"
 printf '%s\n' "$restore_delay_seconds" > "$root/restore-delay-seconds"
+printf '%s\n' "$failure_exit_code" > "$root/failure-exit-code"
+printf '%s\n' "$partial_restore" > "$root/partial-restore"
 
 cat > "$root/restore-command.sh" <<'EOF'
 #!/bin/sh
@@ -227,11 +226,11 @@ case "$operation" in
         printf '%s\n' "$child" >> "$root/restore-child-pids"
         wait "$child"
       fi
-      if [ "${FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE:-0}" = 1 ]; then
+      if [ "$(cat "$root/partial-restore")" = 1 ]; then
         mkdir -p "$dimension_root/region"
         head -c 64 "$root/remote/region/r.10.10.mca" > "$dimension_root/region/r.10.10.mca"
       fi
-      exit "${FIESTA_TEST_FAILURE_EXIT_CODE:-75}"
+      exit "$(cat "$root/failure-exit-code")"
     fi
     if [ "$region_x" != 10 ] || [ "$region_z" != 10 ] || [ "$(cat "$root/state")" != REMOTE ]; then
       exit 2
