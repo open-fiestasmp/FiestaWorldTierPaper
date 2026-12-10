@@ -39,6 +39,8 @@ public final class FiestaProcessTreeTest {
             check(!FiestaProcessTree.waitFor(process, 100L, TimeUnit.MILLISECONDS),
                 "the command should time out");
             check(!process.isAlive(), "the timed-out parent process is still running");
+            checkProcessStopped(Long.parseLong(Files.readString(childPid).trim()),
+                "the timed-out child process is still running");
             final int stoppedCount = Files.readAllLines(ticks).size();
             Thread.sleep(300L);
             check(Files.readAllLines(ticks).size() == stoppedCount,
@@ -77,6 +79,8 @@ public final class FiestaProcessTreeTest {
                 waiter.join(TimeUnit.SECONDS.toMillis(3L));
                 check(!waiter.isAlive(), "the interrupted process waiter did not exit");
                 check(!interruptedProcess.isAlive(), "the interrupted parent process is still running");
+                checkProcessStopped(Long.parseLong(Files.readString(interruptedPid).trim()),
+                    "the interrupted child process is still running");
                 final int interruptedStoppedCount = Files.readAllLines(interruptedTicks).size();
                 Thread.sleep(300L);
                 check(Files.readAllLines(interruptedTicks).size() == interruptedStoppedCount,
@@ -115,5 +119,13 @@ public final class FiestaProcessTreeTest {
         if (!condition) {
             throw new AssertionError(message);
         }
+    }
+
+    private static void checkProcessStopped(final long pid, final String message) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
+        while (ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false) && System.nanoTime() < deadline) {
+            Thread.sleep(10L);
+        }
+        check(!ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), message);
     }
 }
