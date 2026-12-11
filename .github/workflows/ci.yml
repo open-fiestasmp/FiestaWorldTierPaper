@@ -50,6 +50,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@39e147cb9de83bb9910b8ef8bd7fff0ee20fcd6f # v6.0.1
       - name: Apply Fiesta patches and helpers
         run: |
           mkdir -p paper/paper-server/patches/features
@@ -144,7 +145,24 @@ jobs:
           java-version: '25'
       - name: Build the FiestaChunky Bukkit plugin
         working-directory: chunky
-        run: ./gradlew :chunky-bukkit:shadowJar
+        run: |
+          for attempt in 1 2 3; do
+            log="$RUNNER_TEMP/chunky-build-${attempt}.log"
+            set +e
+            ./gradlew :chunky-bukkit:shadowJar 2>&1 | tee "$log"
+            gradle_status=${PIPESTATUS[0]}
+            set -e
+            if [[ "$gradle_status" -eq 0 ]]; then
+              exit 0
+            fi
+            if ! grep -Eq 'status code 429|Too Many Requests' "$log" || [[ "$attempt" -eq 3 ]]; then
+              exit "$gradle_status"
+            fi
+            delay=$((attempt * 60))
+            echo "Maven Central rate-limited dependency requests; retrying in ${delay}s."
+            sleep "$delay"
+          done
+          exit 1
       - name: Verify Paper and FiestaChunky share task admission safely
         env:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
