@@ -1,10 +1,12 @@
 package org.openfiestasmp.worldtier.test;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import org.bukkit.Bukkit;
@@ -101,9 +103,168 @@ public final class FiestaTierE2E extends JavaPlugin {
                 }
             }
         }, this);
-        if (!"cold".equals(System.getProperty("fiesta.test.mode", ""))) {
+        final String mode = System.getProperty("fiesta.test.mode", "");
+        if (mode.equals("chunky-lock")) {
+            Bukkit.getScheduler().runTaskLater(this, this::runChunkyLockProbe, 20L);
+        } else if (!mode.equals("cold")) {
             Bukkit.getScheduler().runTaskLater(this, this::runProbe, 20L);
         }
+    }
+
+    private void runChunkyLockProbe() {
+        Object chunkyPlugin = null;
+        Object api = null;
+        AutoCloseable admissionLease = null;
+        final String worldName = "world";
+        try {
+            final World fixtureWorld = Bukkit.getWorld(worldName);
+            if (fixtureWorld == null) {
+                throw new IllegalStateException("Chunky fixture world is missing");
+            }
+            chunkyPlugin = Bukkit.getPluginManager().getPlugin("Chunky");
+            if (chunkyPlugin == null || !Boolean.TRUE.equals(invoke(chunkyPlugin, "isEnabled"))) {
+                throw new IllegalStateException("Chunky did not load in the Paper fixture");
+            }
+            final Object chunky = invoke(chunkyPlugin, "getChunky");
+            api = invoke(chunky, "getApi");
+
+            admissionLease = acquireChunkyLease(chunkyPlugin);
+            if (admissionLease == null) {
+                throw new IllegalStateException("Paper could not acquire Chunky's idle task lock");
+            }
+
+            final String holdFileValue = System.getProperty("fiesta.test.chunkyHold");
+            if (holdFileValue == null || holdFileValue.isBlank()) {
+                throw new IllegalArgumentException("chunky-lock mode requires fiesta.test.chunkyHold");
+            }
+            final Path holdFile = Path.of(holdFileValue);
+            if (!Files.isRegularFile(holdFile)) {
+                throw new IllegalStateException("Chunky admission hold is missing from the fixture");
+            }
+            final Object blocked = startChunkyTask(api, worldName);
+            if (Boolean.TRUE.equals(blocked) || generationTaskActive(chunky, worldName)) {
+                throw new IllegalStateException("Chunky started a task while its admission hold was present");
+            }
+            report("CHUNKY_ADMISSION_BLOCKED");
+            waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, holdFile, admissionLease, 0);
+            admissionLease = null;
+        } catch (final Throwable error) {
+            if (admissionLease != null) {
+                try {
+                    admissionLease.close();
+                } catch (final Exception ignored) {
+                }
+            }
+            finishFailure("chunky-lock", error);
+            Bukkit.shutdown();
+        }
+    }
+
+    private Object startChunkyTask(final Object api, final String worldName) throws ReflectiveOperationException {
+        return invoke(api, "startTask",
+            new Class<?>[] {String.class, String.class, double.class, double.class,
+                double.class, double.class, String.class},
+            worldName, "square", 0.0D, 0.0D, 1024.0D, 1024.0D, "concentric");
+    }
+
+    private boolean generationTaskActive(final Object chunky, final String worldName)
+        throws ReflectiveOperationException {
+        final Object tasks = invoke(chunky, "getGenerationTasks");
+        if (!(tasks instanceof Map<?, ?> generationTasks)) {
+            throw new IllegalStateException("Chunky returned an invalid generation task map");
+        }
+        return generationTasks.containsKey(worldName);
+    }
+
+    private void waitForChunkyHoldRelease(final Object chunkyPlugin, final Object chunky, final Object api,
+                                          final String worldName, final Path holdFile,
+                                          final AutoCloseable admissionLease, final int attempts) {
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            boolean started = false;
+            try {
+                if (Files.exists(holdFile)) {
+                    if (attempts >= 600) {
+                        throw new IllegalStateException("test guard did not clear the Chunky admission hold");
+                    }
+                    waitForChunkyHoldRelease(chunkyPlugin, chunky, api, worldName, holdFile,
+                        admissionLease, attempts + 1);
+                    return;
+                }
+                admissionLease.close();
+                final Object accepted = startChunkyTask(api, worldName);
+                if (!Boolean.TRUE.equals(accepted)) {
+                    throw new IllegalStateException("Chunky did not admit a task after the hold was removed");
+                }
+                started = true;
+                if (!generationTaskActive(chunky, worldName)) {
+                    throw new IllegalStateException("Chunky accepted a task but did not register it");
+                }
+
+                final AutoCloseable activeLease = acquireChunkyLease(chunkyPlugin);
+                if (activeLease != null) {
+                    activeLease.close();
+                    throw new IllegalStateException("Paper acquired the task lock while Chunky was generating");
+                }
+
+                final Object cancelled = invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
+                if (!Boolean.TRUE.equals(cancelled)) {
+                    throw new IllegalStateException("Chunky did not accept cancellation of the disposable task");
+                }
+                started = false;
+                waitForChunkyUnlock(chunkyPlugin, 0,
+                    "CHUNKY_ADMISSION_BLOCKED_AND_RELEASED_AFTER_CANCEL");
+            } catch (final Throwable error) {
+                if (started) {
+                    try {
+                        invoke(api, "cancelTask", new Class<?>[] {String.class}, worldName);
+                    } catch (final ReflectiveOperationException ignored) {
+                    }
+                }
+                try {
+                    admissionLease.close();
+                } catch (final Exception ignored) {
+                }
+                finishFailure("chunky-lock", error);
+                Bukkit.shutdown();
+            }
+        }, 1L);
+    }
+
+    private void waitForChunkyUnlock(final Object chunkyPlugin, final int attempts, final String result) {
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            try {
+                final AutoCloseable lease = acquireChunkyLease(chunkyPlugin);
+                if (lease != null) {
+                    lease.close();
+                    report(result);
+                    Bukkit.shutdown();
+                    return;
+                }
+                if (attempts >= 600) {
+                    throw new IllegalStateException("Chunky task lock stayed busy after task cancellation");
+                }
+                waitForChunkyUnlock(chunkyPlugin, attempts + 1, result);
+            } catch (final Throwable error) {
+                finishFailure("chunky-lock", error);
+                Bukkit.shutdown();
+            }
+        }, 1L);
+    }
+
+    private static AutoCloseable acquireChunkyLease(final Object plugin) throws ReflectiveOperationException {
+        final Class<?> lockClass = Class.forName("net.minecraft.server.FiestaChunkyTaskLock", true,
+            Bukkit.getServer().getClass().getClassLoader());
+        final Method method = lockClass.getMethod("tryAcquire", Object.class);
+        return (AutoCloseable)method.invoke(null, plugin);
+    }
+
+    private static Object invoke(final Object target, final String methodName) throws ReflectiveOperationException {
+        return invoke(target, methodName, new Class<?>[0]);
+    }
+
+    private static Object invoke(final Object target, final String methodName, final Class<?>[] parameterTypes,
+                                 final Object... arguments) throws ReflectiveOperationException {
+        return target.getClass().getMethod(methodName, parameterTypes).invoke(target, arguments);
     }
 
     private void runProbe() {
@@ -116,12 +277,15 @@ public final class FiestaTierE2E extends JavaPlugin {
             final int chunkX = Integer.getInteger("fiesta.test.chunkX", 0);
             final int chunkZ = Integer.getInteger("fiesta.test.chunkZ", 0);
             if (!(mode.equals("seed") || mode.equals("verify") || mode.equals("outage")
-                || mode.equals("seed-rich") || mode.equals("verify-rich"))) {
+                || mode.equals("outage-rich")
+                || mode.equals("seed-rich") || mode.equals("verify-rich")
+                || mode.equals("seed-entity-rich") || mode.equals("verify-entity-rich"))) {
                 throw new IllegalArgumentException("unsupported test mode");
             }
             final long loadStartedNanos = System.nanoTime();
             final var load = world.getChunkAtAsync(
                 chunkX, chunkZ, mode.equals("seed") || mode.equals("seed-rich")
+                    || mode.equals("seed-entity-rich")
             );
             load.whenComplete((chunk, failure) -> {
                 final long chunkLoadMillis = TimeUnit.NANOSECONDS.toMillis(
@@ -131,7 +295,7 @@ public final class FiestaTierE2E extends JavaPlugin {
                     mode, world, chunkX, chunkZ, chunk, failure, chunkLoadMillis
                 ));
             });
-            if (mode.equals("outage")) {
+            if (mode.equals("outage") || mode.equals("outage-rich")) {
                 final String readyPath = System.getProperty("fiesta.test.restoreAvailable");
                 if (readyPath == null || readyPath.isBlank()) {
                     throw new IllegalArgumentException("outage mode requires fiesta.test.restoreAvailable");
@@ -233,11 +397,25 @@ public final class FiestaTierE2E extends JavaPlugin {
                     verifyRichRegion(world, chunk, chunkX, chunkZ, actual);
                     report("FULL_DATA_RESTORED:" + chunkLoadMillis + "ms");
                 }
-                case "outage" -> {
-                    if (actual != Material.GOLD_BLOCK) {
+                case "seed-entity-rich" -> {
+                    seedEntitySidecar(world, chunkX, chunkZ);
+                    world.save();
+                    report("SEEDED_ENTITY_SIDECAR:" + chunkLoadMillis + "ms");
+                }
+                case "verify-entity-rich" -> {
+                    verifyEntitySidecar(world, chunk, chunkX, chunkZ);
+                    report("VERIFIED_ENTITY_SIDECAR:" + chunkLoadMillis + "ms");
+                }
+                case "outage", "outage-rich" -> {
+                    if (mode.equals("outage-rich")) {
+                        verifyRichRegion(world, chunk, chunkX, chunkZ, actual);
+                    } else if (actual != Material.GOLD_BLOCK) {
                         throw new IllegalStateException("expected GOLD_BLOCK after the outage, found " + actual);
                     }
-                    report("OUTAGE_RECOVERED:" + chunkLoadMillis + "ms");
+                    report((mode.equals("outage-rich")
+                        ? "OUTAGE_FULL_DATA_RECOVERED:" : "OUTAGE_RECOVERED:") + chunkLoadMillis + "ms");
+                    Bukkit.getScheduler().runTaskLater(this, Bukkit::shutdown, 300L);
+                    deferredShutdown = true;
                 }
                 default -> throw new IllegalArgumentException("unsupported test mode");
             }
@@ -338,6 +516,61 @@ public final class FiestaTierE2E extends JavaPlugin {
     private static byte[] oversizedPayload(int x, int z, int slot) {
         final byte[] payload = new byte[4096];
         final long seed = 0x4653544100000000L ^ ((long)x << 32) ^ ((long)z << 8) ^ slot;
+        new Random(seed).nextBytes(payload);
+        return payload;
+    }
+
+    private void seedEntitySidecar(World world, int chunkX, int chunkZ) {
+        final int baseX = chunkX * 16;
+        final int baseZ = chunkZ * 16;
+        world.getBlockAt(baseX + 4, 81, baseZ + 1).setType(Material.LECTERN, false);
+        final ArmorStand stand = (ArmorStand)world.spawnEntity(
+            new Location(world, baseX + 5.5, 90.0, baseZ + 5.5), EntityType.ARMOR_STAND
+        );
+        stand.setCustomName("fiesta-tier-e2e-large-entity");
+        stand.setPersistent(true);
+        stand.setGravity(false);
+        stand.getPersistentDataContainer().set(
+            new NamespacedKey(this, "large_entity_payload"), PersistentDataType.BYTE_ARRAY,
+            entityPayload(chunkX, chunkZ)
+        );
+    }
+
+    private void verifyEntitySidecar(World world, org.bukkit.Chunk chunk, int chunkX, int chunkZ)
+        throws IOException {
+        final Path worldRoot = world.getWorldFolder().toPath();
+        final String regionName = "r." + (chunkX >> 5) + "." + (chunkZ >> 5) + ".mca";
+        if (!Files.isRegularFile(worldRoot.resolve("entities").resolve(regionName))) {
+            throw new IllegalStateException("entity region file is missing");
+        }
+        if (!Files.isRegularFile(worldRoot.resolve("poi").resolve(regionName))) {
+            throw new IllegalStateException("POI region file is missing");
+        }
+        final Path sidecar = worldRoot.resolve("entities").resolve("c." + chunkX + "." + chunkZ + ".mcc");
+        if (!Files.isRegularFile(sidecar) || Files.size(sidecar) <= 1_048_576L) {
+            throw new IllegalStateException("oversized entity sidecar is missing or too small");
+        }
+        if (world.getBlockAt(chunkX * 16 + 4, 81, chunkZ * 16 + 1).getType() != Material.LECTERN) {
+            throw new IllegalStateException("POI fixture did not survive restart");
+        }
+        for (final Entity entity : chunk.getEntities()) {
+            if (!"fiesta-tier-e2e-large-entity".equals(entity.getCustomName())) {
+                continue;
+            }
+            final byte[] payload = entity.getPersistentDataContainer().get(
+                new NamespacedKey(this, "large_entity_payload"), PersistentDataType.BYTE_ARRAY
+            );
+            if (Arrays.equals(payload, entityPayload(chunkX, chunkZ))) {
+                return;
+            }
+            throw new IllegalStateException("large entity payload did not survive restart");
+        }
+        throw new IllegalStateException("large persistent entity is missing after restart");
+    }
+
+    private static byte[] entityPayload(int chunkX, int chunkZ) {
+        final byte[] payload = new byte[1_500_000];
+        final long seed = 0x4653544100000000L ^ ((long)chunkX << 32) ^ chunkZ;
         new Random(seed).nextBytes(payload);
         return payload;
     }
