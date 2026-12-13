@@ -414,7 +414,37 @@ public final class FiestaTierE2E extends JavaPlugin {
                     }
                     report((mode.equals("outage-rich")
                         ? "OUTAGE_FULL_DATA_RECOVERED:" : "OUTAGE_RECOVERED:") + chunkLoadMillis + "ms");
-                    Bukkit.getScheduler().runTaskLater(this, Bukkit::shutdown, 300L);
+                    final String clientReceiptValue = System.getProperty("fiesta.test.clientTargetReceived");
+                    if (clientReceiptValue == null || clientReceiptValue.isBlank()) {
+                        Bukkit.getScheduler().runTaskLater(this, Bukkit::shutdown, 300L);
+                    } else {
+                        final Path clientReceipt = Path.of(clientReceiptValue);
+                        final long clientWaitTicks = Long.getLong("fiesta.test.clientWaitSeconds", 60L) * 20L;
+                        new BukkitRunnable() {
+                            private long ticks;
+
+                            @Override
+                            public void run() {
+                                if (Files.exists(clientReceipt)) {
+                                    report("CLIENT_RECEIVED_TARGET_CHUNK");
+                                    cancel();
+                                    Bukkit.shutdown();
+                                    return;
+                                }
+                                if (Bukkit.getOnlinePlayers().isEmpty()) {
+                                    report("FAILED:client-disconnected-before-target-chunk");
+                                    cancel();
+                                    Bukkit.shutdown();
+                                    return;
+                                }
+                                if (++this.ticks >= clientWaitTicks) {
+                                    report("FAILED:client-target-chunk-timeout");
+                                    cancel();
+                                    Bukkit.shutdown();
+                                }
+                            }
+                        }.runTaskTimer(this, 1L, 1L);
+                    }
                     deferredShutdown = true;
                 }
                 default -> throw new IllegalArgumentException("unsupported test mode");

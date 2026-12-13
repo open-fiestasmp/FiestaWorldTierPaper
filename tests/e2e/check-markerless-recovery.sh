@@ -284,6 +284,10 @@ fi
 
 start_outage_server() {
   local server_log=$1
+  local client_receipt_args=()
+  if [[ "$client_mode" == 1 ]]; then
+    client_receipt_args+=("-Dfiesta.test.clientTargetReceived=$root/client-target-received")
+  fi
   (cd "$server_dir" && exec setsid timeout --kill-after=5s 150s nice -n 19 java \
     -XX:ActiveProcessorCount=2 -Xms512M -Xmx1G \
     -Dfiesta.test.mode="$outage_mode" \
@@ -296,6 +300,7 @@ start_outage_server() {
     -Dfiesta.worldTier.config="$root/tier-test-config.json" \
     -Dfiesta.worldTier.journalLookupEnabled=true \
     -Dfiesta.worldTier.restoreTimeoutSeconds="$restore_timeout_seconds" \
+    "${client_receipt_args[@]}" \
     -jar server.jar nogui) > "$server_log" 2>&1 &
   server_pid=$!
 }
@@ -349,6 +354,7 @@ if [[ "$client_mode" == 1 ]]; then
     FIESTA_TEST_HOST=127.0.0.1 \
       FIESTA_TEST_PORT="$client_port" \
       FIESTA_TEST_USERNAME="TierProbe$RANDOM" \
+      FIESTA_TEST_TARGET_RECEIVED_PATH="$root/client-target-received" \
       node probe.js "$root/client-ready" "$root/client-results.log"
   ) > "$root/client-process.log" 2>&1 &
   client_pid=$!
@@ -504,6 +510,8 @@ if [[ "$client_mode" == 1 ]]; then
     echo "loopback client did not receive the restored target chunk" >&2
     exit 1
   fi
+  test -s "$root/client-target-received"
+  grep -Fq 'CLIENT_RECEIVED_TARGET_CHUNK' "$root/outage-result.log"
   if grep -Fq 'CLIENT_TIMEOUT_WAITING_FOR_TARGET_CHUNK' "$root/client-results.log"; then
     echo "loopback client timed out before receiving the restored target chunk" >&2
     exit 1

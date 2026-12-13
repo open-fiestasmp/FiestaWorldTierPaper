@@ -341,7 +341,9 @@ disposable endpoint. It records the first chunk and target chunk packet times.
 Set `FIESTA_TEST_CLIENT=1` when running
 `check-markerless-recovery.sh` to start the disposable Paper server on the
 client port, run this probe during the injected restore outage, and require the
-target chunk packet before the test passes.
+target chunk packet before the test passes. In this mode, Paper stays up until
+the probe writes its target-chunk receipt or disconnects; a fixed shutdown delay
+could end the test before the packet is delivered.
 
 One disposable Oracle Paper run restored a marked bundle from Luna over SFTP.
 Paper loaded the target chunk 4.579 seconds after the join-triggered teleport;

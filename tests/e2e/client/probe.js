@@ -3,6 +3,7 @@ const mc = require('minecraft-protocol')
 
 const readyPath = process.argv[2]
 const resultPath = process.argv[3]
+const targetReceivedPath = process.env.FIESTA_TEST_TARGET_RECEIVED_PATH
 const started = performance.now()
 let firstChunk
 let targetChunk
@@ -38,6 +39,7 @@ client.on('packet', (packet, meta) => {
     if (packet.x === 320 && packet.z === 320 && !targetChunk) {
       targetChunk = performance.now()
       report(`TARGET_CHUNK_PACKET:${meta.name}:${coords}`)
+      if (targetReceivedPath) fs.writeFileSync(targetReceivedPath, `${Date.now()} ${meta.name} ${coords}\n`)
       client.end()
     }
   }
