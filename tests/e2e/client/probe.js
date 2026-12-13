@@ -24,6 +24,10 @@ const client = mc.createClient({
 })
 
 client.on('packet', (packet, meta) => {
+  if (meta.name === 'position') {
+    client.write('teleport_confirm', { teleportId: packet.teleportId })
+  }
+
   if (!loggedIn && /login|configuration|finish_configuration/.test(meta.name)) {
     loggedIn = true
     fs.writeFileSync(readyPath, `${Date.now()} ${meta.name}\n`)

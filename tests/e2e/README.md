@@ -345,6 +345,8 @@ target chunk packet before the test passes. In this mode, Paper stays up until
 the probe writes its target-chunk receipt or disconnects; a fixed shutdown delay
 could end the test before the packet is delivered. The probe's default timeout
 is 90 seconds to cover slow disposable-server startup and chunk delivery.
+The probe also confirms server teleports so Paper begins tracking the target
+area for that client.
 
 One disposable Oracle Paper run restored a marked bundle from Luna over SFTP.
 Paper loaded the target chunk 4.579 seconds after the join-triggered teleport;
