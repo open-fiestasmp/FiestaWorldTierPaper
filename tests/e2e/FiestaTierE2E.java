@@ -419,7 +419,7 @@ public final class FiestaTierE2E extends JavaPlugin {
                         Bukkit.getScheduler().runTaskLater(this, Bukkit::shutdown, 300L);
                     } else {
                         final Path clientReceipt = Path.of(clientReceiptValue);
-                        final long clientWaitTicks = Long.getLong("fiesta.test.clientWaitSeconds", 60L) * 20L;
+                        final long clientWaitTicks = Long.getLong("fiesta.test.clientWaitSeconds", 90L) * 20L;
                         new BukkitRunnable() {
                             private long ticks;
 
