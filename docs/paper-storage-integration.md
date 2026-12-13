@@ -27,10 +27,12 @@ while journal lookup is disabled.
 The child receives an argument vector (no shell), a minimal environment, a
 bounded timeout, and a private configuration path. A failed restore is marked
 with a dedicated I/O exception. Moonrise preserves that exception through the
-terrain, entity, and POI load tasks; the chunk scheduler raises a fatal chunk
-system error instead of loading an empty chunk. This intentionally favors
-preserving region data over keeping the server online during a remote-store
-failure.
+terrain, entity, and POI load tasks; the retry handler reschedules the marked
+region read with capped asynchronous backoff. The requested chunk stays
+unavailable while unrelated local chunks can continue loading, and Paper does
+not create an empty replacement region. Disposable tests cover injected
+restore failures and recovery. They do not prove behavior during a real Luna
+provider outage or measure a real player's network latency.
 
 Patch `0038` exposes the experimental
 `MoonriseRegionFileIO.offloadRegion(world, regionX, regionZ, coldAgeMillis)`
