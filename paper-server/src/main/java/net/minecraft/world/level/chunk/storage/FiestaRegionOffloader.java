@@ -125,7 +125,7 @@ public final class FiestaRegionOffloader {
 
         final Process process;
         try {
-            process = builder.start();
+            process = FiestaProcessTree.start(builder);
         } catch (final IOException ex) {
             throw new IOException("Could not start Fiesta world-tier operation", ex);
         }

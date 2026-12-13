@@ -237,7 +237,7 @@ final class FiestaRegionRestorer {
 
         final Process process;
         try {
-            process = builder.start();
+            process = FiestaProcessTree.start(builder);
         } catch (final IOException ex) {
             throw new IOException("Could not start the Fiesta world-tier restore command", ex);
         }
@@ -355,7 +355,7 @@ final class FiestaRegionRestorer {
     private static String runJournalProcess(final ProcessBuilder builder, final long timeoutSeconds) throws IOException {
         final Process process;
         try {
-            process = builder.start();
+            process = FiestaProcessTree.start(builder);
         } catch (final IOException ex) {
             throw new IOException("Could not start the Fiesta world-tier journal command", ex);
         }

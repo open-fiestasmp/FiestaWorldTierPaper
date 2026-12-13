@@ -28,7 +28,7 @@ public final class FiestaProcessTreeTest {
 
         Process process = null;
         try {
-            process = new ProcessBuilder("/bin/sh", command.toString()).start();
+            process = FiestaProcessTree.start(new ProcessBuilder("/bin/sh", command.toString()));
             final long startupDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L);
             while ((!Files.isRegularFile(childPid) || !Files.isRegularFile(ticks))
                 && System.nanoTime() < startupDeadline) {
@@ -56,7 +56,9 @@ public final class FiestaProcessTreeTest {
                 + "printf '%s\\n' \"$child\" > '" + interruptedPid + "'\n"
                 + "wait \"$child\"\n");
             Files.setPosixFilePermissions(interruptedCommand, PosixFilePermissions.fromString("rwx------"));
-            final Process interruptedProcess = new ProcessBuilder("/bin/sh", interruptedCommand.toString()).start();
+            final Process interruptedProcess = FiestaProcessTree.start(
+                new ProcessBuilder("/bin/sh", interruptedCommand.toString())
+            );
             final Thread waiter = new Thread(() -> {
                 try {
                     interruptedProcess.waitFor(30L, TimeUnit.SECONDS);

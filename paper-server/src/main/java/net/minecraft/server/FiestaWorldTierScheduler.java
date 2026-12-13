@@ -106,7 +106,7 @@ public final class FiestaWorldTierScheduler {
         environment.put("LANG", "C");
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
 
-        final Process process = builder.start();
+        final Process process = FiestaProcessTree.start(builder);
         try {
             if (!FiestaProcessTree.waitFor(process, PLAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Fiesta world-tier planner timed out");
