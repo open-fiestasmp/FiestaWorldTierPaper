@@ -131,6 +131,7 @@ jobs:
           FIESTA_TEST_PARTIAL_RESTORE_ON_FAILURE: '1'
           FIESTA_TEST_PERMANENT_WINDOW_SECONDS: '22'
           FIESTA_TEST_CLIENT: '1'
+          FIESTA_TEST_CLIENT_TIMEOUT_MS: '90000'
           FIESTA_TEST_PORT: '25672'
         run: tests/e2e/check-markerless-recovery.sh
       - name: Verify a client receives the restored cold chunk

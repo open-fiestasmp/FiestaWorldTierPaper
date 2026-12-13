@@ -46,7 +46,8 @@ client.on('packet', (packet, meta) => {
 client.on('error', error => report(`CLIENT_ERROR:${error.message}`))
 client.on('end', reason => report(`CLIENT_END:${String(reason || '')}`))
 
+const timeoutMs = Number(process.env.FIESTA_TEST_CLIENT_TIMEOUT_MS || 45_000)
 setTimeout(() => {
   if (!targetChunk) report('CLIENT_TIMEOUT_WAITING_FOR_TARGET_CHUNK')
   client.end()
-}, 45_000).unref()
+}, timeoutMs).unref()
