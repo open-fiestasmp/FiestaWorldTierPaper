@@ -372,6 +372,13 @@ failure paths, including a loopback client receiving a restored chunk; they do
 not prove every crash boundary, quota or full-disk behavior, concurrent
 production load, or acceptable cold-load latency over a player's network.
 
+The hosted integration run for PR #1 completed successfully on 2026-12-14. It
+built the patched Paper server, exercised unavailable-storage recovery,
+permanent failure, helper timeout, partial disk-full recovery, and loopback
+client delivery of a restored cold chunk. It also built FiestaChunky and passed
+the shared task-admission check. This is disposable CI evidence; it does not
+verify the live Luna host, a provider outage, or production player traffic.
+
 ## License
 
 GPL-3.0. The patch modifies Paper storage code; retain Paper's license notices
