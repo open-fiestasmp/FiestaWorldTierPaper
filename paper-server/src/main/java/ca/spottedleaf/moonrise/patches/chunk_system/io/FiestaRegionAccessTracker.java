@@ -11,6 +11,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -21,10 +22,16 @@ import java.util.concurrent.TimeUnit;
 public final class FiestaRegionAccessTracker {
 
     private static final Logger LOGGER = Logger.getLogger(FiestaRegionAccessTracker.class.getName());
+    private static final boolean TRACKING_ENABLED = Boolean.parseBoolean(
+        System.getProperty("fiesta.worldTier.accessTrackingEnabled", "false"));
     private static final long WRITE_INTERVAL_MILLIS = configuredWriteIntervalMillis();
+    private static final long RETRY_INTERVAL_MILLIS = configuredRetryIntervalMillis();
+    private static final Set<PosixFilePermission> PRIVATE_FILE_PERMISSIONS = Set.of(
+        PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE
+    );
     private static final ConcurrentHashMap<RegionKey, Long> LAST_ACCESS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<RegionKey, Long> LAST_PERSISTED = new ConcurrentHashMap<>();
-    private static final Set<Path> UNHEALTHY_ROOTS = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<Path, Long> UNHEALTHY_ROOTS = new ConcurrentHashMap<>();
 
     private FiestaRegionAccessTracker() { }
 
@@ -37,20 +44,33 @@ public final class FiestaRegionAccessTracker {
         }
     }
 
+    private static long configuredRetryIntervalMillis() {
+        try {
+            return Math.max(1_000L, Long.parseLong(
+                System.getProperty("fiesta.worldTier.accessRetryMillis", "60000")));
+        } catch (final NumberFormatException ex) {
+            return 60_000L;
+        }
+    }
+
     /** Record a read/write request before it waits for the region I/O lease. */
     public static void recordAccess(final Path dimensionRoot, final int regionX, final int regionZ) {
+        if (!TRACKING_ENABLED) {
+            return;
+        }
         final Path root = dimensionRoot.toAbsolutePath().normalize();
         final RegionKey key = new RegionKey(root, regionX, regionZ);
         final long now = System.currentTimeMillis();
         LAST_ACCESS.merge(key, now, Math::max);
-        if (UNHEALTHY_ROOTS.contains(root)) {
+        final boolean recovering = UNHEALTHY_ROOTS.containsKey(root);
+        if (!mayTrack(root, now)) {
             return;
         }
 
         try {
             LAST_PERSISTED.compute(key, (ignored, persisted) -> {
                 try {
-                    final long previous = persisted == null ? readTimestamp(key) : persisted;
+                    final long previous = recovering ? 0L : (persisted == null ? readTimestamp(key) : persisted);
                     if (previous > 0L && now - previous < WRITE_INTERVAL_MILLIS) {
                         return previous;
                     }
@@ -60,11 +80,9 @@ public final class FiestaRegionAccessTracker {
                     throw new AccessWriteFailure(ex);
                 }
             });
+            UNHEALTHY_ROOTS.remove(root);
         } catch (final AccessWriteFailure ex) {
-            if (UNHEALTHY_ROOTS.add(root)) {
-                LOGGER.log(Level.WARNING, "Fiesta region access tracking failed for " + root
-                    + "; cold offload is disabled for this dimension", ex.getCause());
-            }
+            markUnhealthy(root, ex.failure);
         }
     }
 
@@ -75,11 +93,11 @@ public final class FiestaRegionAccessTracker {
 
     public static boolean isCold(final Path dimensionRoot, final int regionX, final int regionZ,
                                   final long coldAgeMillis, final long nowMillis) {
-        if (coldAgeMillis <= 0L || nowMillis <= 0L) {
+        if (!TRACKING_ENABLED || coldAgeMillis <= 0L || nowMillis <= 0L) {
             return false;
         }
         final Path root = dimensionRoot.toAbsolutePath().normalize();
-        if (UNHEALTHY_ROOTS.contains(root)) {
+        if (UNHEALTHY_ROOTS.containsKey(root)) {
             return false;
         }
         final RegionKey key = new RegionKey(root, regionX, regionZ);
@@ -88,10 +106,7 @@ public final class FiestaRegionAccessTracker {
         try {
             persisted = readTimestamp(key);
         } catch (final IOException ex) {
-            if (UNHEALTHY_ROOTS.add(root)) {
-                LOGGER.log(Level.WARNING, "Fiesta region access marker could not be read for " + root
-                    + "; cold offload is disabled for this dimension", ex);
-            }
+            markUnhealthy(root, ex);
             return false;
         }
         final long lastAccess = Math.max(inMemory, persisted);
@@ -99,7 +114,23 @@ public final class FiestaRegionAccessTracker {
     }
 
     public static boolean isTrackingHealthy(final Path dimensionRoot) {
-        return !UNHEALTHY_ROOTS.contains(dimensionRoot.toAbsolutePath().normalize());
+        return TRACKING_ENABLED && !UNHEALTHY_ROOTS.containsKey(dimensionRoot.toAbsolutePath().normalize());
+    }
+
+    private static boolean mayTrack(final Path root, final long now) {
+        final Long retryAt = UNHEALTHY_ROOTS.get(root);
+        if (retryAt == null) {
+            return true;
+        }
+        return now >= retryAt && UNHEALTHY_ROOTS.replace(root, retryAt, now + RETRY_INTERVAL_MILLIS);
+    }
+
+    private static void markUnhealthy(final Path root, final IOException failure) {
+        LAST_PERSISTED.keySet().removeIf(key -> key.dimensionRoot.equals(root));
+        if (UNHEALTHY_ROOTS.putIfAbsent(root, System.currentTimeMillis() + RETRY_INTERVAL_MILLIS) == null) {
+            LOGGER.log(Level.WARNING, "Fiesta region access tracking failed for " + root
+                + "; cold offload is disabled for this dimension", failure);
+        }
     }
 
     private static long readTimestamp(final RegionKey key) throws IOException {
@@ -108,18 +139,26 @@ public final class FiestaRegionAccessTracker {
         if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
             return 0L;
         }
-        if (Files.isSymbolicLink(marker) || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
-            || Files.size(marker) > 32L) {
+        if (Files.isSymbolicLink(marker) || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Unsafe Fiesta region access marker: " + marker);
         }
-        final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(marker, LinkOption.NOFOLLOW_LINKS);
-        if (permissions.stream().anyMatch(permission -> switch (permission) {
-            case GROUP_READ, GROUP_WRITE, GROUP_EXECUTE, OTHERS_READ, OTHERS_WRITE, OTHERS_EXECUTE -> true;
-            default -> false;
-        })) {
-            throw new IOException("Fiesta region access marker permissions are too broad: " + marker);
+        restrictLegacyMarkerPermissions(key, marker);
+
+        final String value;
+        try (final FileChannel channel = FileChannel.open(marker, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (channel.size() > 32L) {
+                throw new IOException("Unsafe Fiesta region access marker: " + marker);
+            }
+            final ByteBuffer data = ByteBuffer.allocate(33);
+            while (data.hasRemaining() && channel.read(data) >= 0) {
+                // Read at most one byte beyond the accepted marker size.
+            }
+            if (data.position() > 32) {
+                throw new IOException("Unsafe Fiesta region access marker: " + marker);
+            }
+            data.flip();
+            value = java.nio.charset.StandardCharsets.US_ASCII.decode(data).toString().trim();
         }
-        final String value = Files.readString(marker).trim();
         try {
             final long timestamp = Long.parseLong(value);
             if (timestamp <= 0L) {
@@ -129,6 +168,29 @@ public final class FiestaRegionAccessTracker {
             return timestamp > now + TimeUnit.MINUTES.toMillis(5) ? now : timestamp;
         } catch (final NumberFormatException ex) {
             throw new IOException("Invalid Fiesta region access timestamp: " + marker, ex);
+        }
+    }
+
+    private static void restrictLegacyMarkerPermissions(final RegionKey key, final Path marker) throws IOException {
+        final Path root = key.dimensionRoot;
+        final Path worldTier = root.resolve(".world-tier");
+        final Path accessDirectory = worldTier.resolve("access");
+        final UserPrincipal owner = Files.getOwner(root, LinkOption.NOFOLLOW_LINKS);
+        if (!owner.equals(Files.getOwner(worldTier, LinkOption.NOFOLLOW_LINKS))
+            || !owner.equals(Files.getOwner(accessDirectory, LinkOption.NOFOLLOW_LINKS))
+            || !owner.equals(Files.getOwner(marker, LinkOption.NOFOLLOW_LINKS))) {
+            throw new IOException("Fiesta region access marker owner does not match its private directories: " + marker);
+        }
+        final Object linkCount = Files.getAttribute(marker, "unix:nlink", LinkOption.NOFOLLOW_LINKS);
+        if (!(linkCount instanceof Number count) || count.longValue() != 1L) {
+            throw new IOException("Fiesta region access marker is not a single-link file: " + marker);
+        }
+        final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(marker, LinkOption.NOFOLLOW_LINKS);
+        if (!permissions.equals(PRIVATE_FILE_PERMISSIONS)) {
+            Files.setAttribute(marker, "posix:permissions", PRIVATE_FILE_PERMISSIONS, LinkOption.NOFOLLOW_LINKS);
+        }
+        if (!Files.getPosixFilePermissions(marker, LinkOption.NOFOLLOW_LINKS).equals(PRIVATE_FILE_PERMISSIONS)) {
+            throw new IOException("Could not restrict Fiesta region access marker permissions: " + marker);
         }
     }
 
@@ -218,8 +280,11 @@ public final class FiestaRegionAccessTracker {
     private record RegionKey(Path dimensionRoot, int x, int z) { }
 
     private static final class AccessWriteFailure extends RuntimeException {
+        private final IOException failure;
+
         private AccessWriteFailure(final IOException cause) {
             super(cause);
+            this.failure = cause;
         }
     }
 }

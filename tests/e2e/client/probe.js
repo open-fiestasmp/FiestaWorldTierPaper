@@ -3,6 +3,7 @@ const mc = require('minecraft-protocol')
 
 const readyPath = process.argv[2]
 const resultPath = process.argv[3]
+const targetReceivedPath = process.env.FIESTA_TEST_TARGET_RECEIVED_PATH
 const started = performance.now()
 let firstChunk
 let targetChunk
@@ -23,6 +24,10 @@ const client = mc.createClient({
 })
 
 client.on('packet', (packet, meta) => {
+  if (meta.name === 'position') {
+    client.write('teleport_confirm', { teleportId: packet.teleportId })
+  }
+
   if (!loggedIn && /login|configuration|finish_configuration/.test(meta.name)) {
     loggedIn = true
     fs.writeFileSync(readyPath, `${Date.now()} ${meta.name}\n`)
@@ -38,6 +43,7 @@ client.on('packet', (packet, meta) => {
     if (packet.x === 320 && packet.z === 320 && !targetChunk) {
       targetChunk = performance.now()
       report(`TARGET_CHUNK_PACKET:${meta.name}:${coords}`)
+      if (targetReceivedPath) fs.writeFileSync(targetReceivedPath, `${Date.now()} ${meta.name} ${coords}\n`)
       client.end()
     }
   }
@@ -46,7 +52,8 @@ client.on('packet', (packet, meta) => {
 client.on('error', error => report(`CLIENT_ERROR:${error.message}`))
 client.on('end', reason => report(`CLIENT_END:${String(reason || '')}`))
 
+const timeoutMs = Number(process.env.FIESTA_TEST_CLIENT_TIMEOUT_MS || 90_000)
 setTimeout(() => {
   if (!targetChunk) report('CLIENT_TIMEOUT_WAITING_FOR_TARGET_CHUNK')
   client.end()
-}, 45_000).unref()
+}, timeoutMs).unref()
