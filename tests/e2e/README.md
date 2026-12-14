@@ -438,3 +438,9 @@ The tests use a disposable server, world, journal, remote root and private test
 config. Keep keys, host-key files, backups, scripts, and results in that test
 setup. Never point a test at Fiesta's live world or mark a production region
 remote-only.
+
+On 2026-12-14 at 17:14 IST, `tests/run-marker-fixture.sh` passed all seven
+fixture groups, including restore-marker failure handling, helper-process
+cleanup, Chunky activity checks, and Chunky task-lock behavior. This compiles
+the helpers and fixtures into a temporary directory; it is not a live Paper,
+Luna outage, or player-connection test.
