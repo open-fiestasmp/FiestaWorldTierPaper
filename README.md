@@ -5,7 +5,7 @@ Paper treats missing local data as empty terrain and for coordinating an
 explicit, leased offload call. This project is GPL-3.0
 because it changes Paper's GPL-licensed storage code.
 
-The implementation consists of nine ordered Paper patches and Java
+The implementation consists of ten ordered Paper patches and Java
 helpers:
 
 - `paper-server/patches/features/0034-...patch` checks cold-region markers
@@ -40,6 +40,14 @@ helpers:
 - `paper-server/patches/features/0042-...patch` holds an idle-only player
   admission lease during each region file operation and rejects new logins
   until the lease is released. A player already online prevents acquisition.
+- `paper-server/patches/features/0043-...patch` adds an optional local
+  control socket for a held tier lease. It rejects acquisition while login or
+  configuration is in progress and prevents a replacement Paper process from
+  opening worlds while the mover holds the startup gate.
+- `paper-server/src/main/java/.../FiestaTierControl.java` implements the
+  private Unix socket and startup gate. It retains an abandoned lease until
+  the mover releases its gate. The control is off unless
+  `fiesta.worldTier.controlDirectory` is set.
 - `paper-server/src/main/java/.../FiestaRegionRestorer.java` invokes the
   companion `fiesta-world-tier restore` command when needed, limits active
   restore helpers and journal-state lookups to four each per Paper process,
@@ -96,7 +104,7 @@ A follow-up clean worktree on 2026-11-25 applied patches 0034–0041 and built
 JAR contains the then-current six helpers. This build was isolated and was not
 deployed.
 
-All eight patches are ordered and version-specific. Rebase and rebuild them
+All ten patches are ordered and version-specific. Rebase and rebuild them
 when Paper changes; do not apply them blindly to another Paper release.
 
 ## Runtime wiring
@@ -150,6 +158,20 @@ is evicted. Run `fiesta-world-tier catalog` with the world-tier config before
 enabling it to create the journal and initialize local region history. Paper
 refuses to start an offload snapshot or finalize eviction if journal lookup is
 disabled.
+
+## Optional local control
+
+The isolated Go `PaperGuard` adapter uses `-Dfiesta.worldTier.controlDirectory`
+to locate a private directory owned by the Paper and mover user. The directory
+must have mode `0700` and contain an existing regular `control.lock` file
+with mode `0600`. Paper creates `control.sock` during startup. A stale socket
+requires operator inspection before removal. Linux file locking and a shared
+UID are required. Leave the property unset on production.
+
+The disposable Paper and FUSE integration check lives in the companion
+FiestaTieredDaemon repository. It exercises held leases, open FUSE handles,
+rejected logins, restart exclusion and abandoned-lease recovery. Production
+eviction remains disabled.
 
 ## Scope and verification
 

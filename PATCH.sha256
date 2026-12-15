@@ -20,3 +20,5 @@ e888f3e87793f5f838dbb592238c4a48a5b1298cfa90d2cebd776bbaea2efcd0  paper-server/s
 136aba1aacf929104f1bf3c598cc22e3b6a257fefdc36d31c201f8d3d9b4ac0c  paper-server/patches/features/0042-Guard-idle-tier-leases-against-player-admission.patch
 3720458cd16eb981162fc039ef428f4bd3110962dbebec3be5a47653f56b8321  paper-server/src/main/java/net/minecraft/server/FiestaPlayerAdmissionBarrier.java
 7808dcc180e69dc7f4967f2151de93777e3dfbee4318c2e4279313afcf605fda  tests/FiestaPlayerAdmissionBarrierTest.java
+a94c8b6fa785365ba7964a8b828884e40b5c3f628c3f5e66d7a916a42c90806b  paper-server/patches/features/0043-Add-opt-in-local-control-for-held-tier-leases.patch
+8ab2ae640e42ade1365189c9cfada90170147eb898eac377a4f1665deb6a3b72  paper-server/src/main/java/net/minecraft/server/FiestaTierControl.java
