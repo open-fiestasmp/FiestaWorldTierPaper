@@ -120,10 +120,11 @@ treated as new terrain. The staged offload API uses Paper's OS lock for a short
 snapshot and finalization, while the network upload runs without the region
 lease. If a player accesses or changes a region during upload, final checks
 cancel eviction and preserve its local files. The opt-in scheduler in patch
-`0039` is disabled unless its target and interval system properties are set;
-it defaults to idle-only mode. With
-`fiesta.worldTier.schedulerAllowOnline=true`, it can try up to eight cold
-regions while other areas remain active. It checks Chunky's queued executor
+`0039` is disabled unless its target and interval system properties are set.
+Patch `0042` requires an empty server and holds an admission lease during each
+file operation. A new login receives a reconnect message until the lease is
+released. An online proximity barrier remains future work. Each pass can try up
+to eight cold regions. The scheduler checks Chunky's queued executor
 work, generation, trim, and finish-callback state before planning and again
 before each attempt. This catches a trim job as soon as Chunky queues it,
 before the worker registers the trim in its task map. Active work or an

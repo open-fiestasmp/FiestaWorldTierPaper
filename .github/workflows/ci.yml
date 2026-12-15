@@ -61,6 +61,7 @@ jobs:
           cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionAccessTracker.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
           cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionLeaseManager.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
           cp paper-server/src/main/java/net/minecraft/server/FiestaProcessTree.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaPlayerAdmissionBarrier.java paper/paper-server/src/main/java/net/minecraft/server/
           cp paper-server/src/main/java/net/minecraft/server/FiestaChunkyActivityGuard.java paper/paper-server/src/main/java/net/minecraft/server/
           cp paper-server/src/main/java/net/minecraft/server/FiestaChunkyTaskLock.java paper/paper-server/src/main/java/net/minecraft/server/
           cp paper-server/src/main/java/net/minecraft/server/FiestaWorldTierScheduler.java paper/paper-server/src/main/java/net/minecraft/server/
@@ -123,6 +124,11 @@ jobs:
         run: tests/e2e/check-markerless-recovery.sh
       - name: Install the loopback Minecraft client
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/e2e/client
+      - name: Verify idle tier leases block and release player admission
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+        run: tests/e2e/check-player-admission.sh
       - name: Keep a partial disk-full region unavailable until restore succeeds
         env:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar

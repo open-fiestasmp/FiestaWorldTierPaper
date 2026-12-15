@@ -5,7 +5,7 @@ Paper treats missing local data as empty terrain and for coordinating an
 explicit, leased offload call. This project is GPL-3.0
 because it changes Paper's GPL-licensed storage code.
 
-The implementation consists of eight ordered Paper patches and seven small Java
+The implementation consists of nine ordered Paper patches and Java
 helpers:
 
 - `paper-server/patches/features/0034-...patch` checks cold-region markers
@@ -37,6 +37,9 @@ helpers:
   Paper or returning an empty chunk.
 - `paper-server/patches/features/0041-...patch` leaves tier restore failures
   to the retry handler, which reports them at a bounded warning rate.
+- `paper-server/patches/features/0042-...patch` holds an idle-only player
+  admission lease during each region file operation and rejects new logins
+  until the lease is released. A player already online prevents acquisition.
 - `paper-server/src/main/java/.../FiestaRegionRestorer.java` invokes the
   companion `fiesta-world-tier restore` command when needed, limits active
   restore helpers and journal-state lookups to four each per Paper process,
@@ -55,8 +58,8 @@ helpers:
   synced, region-level read/write timestamps when explicitly enabled; it is
   off by default and fails closed on unknown or invalid history.
 - `paper-server/src/main/java/.../FiestaWorldTierScheduler.java` runs the
-  planner off-thread and asks for up to eight cold candidates. Idle-only mode
-  is the default; explicit online mode relies on Paper's per-region checks.
+  planner off-thread and asks for up to eight cold candidates. Tier leases
+  require an empty server and temporarily block player admission.
   Before planning and before each offload attempt, it checks Chunky's queued
   executor futures, task maps, and finish-callback state. Missing Chunky is
   allowed; active work or an unreadable lifecycle state stops the scheduler
@@ -73,7 +76,7 @@ Use a clean Paper 1.21.11 source checkout at upstream commit
 `c5eb0790f199da6c38d0a650e1e5cd5415b28185` (the current Fiesta server base).
 Copy the feature patches into
 `paper-server/patches/features/` after the existing feature patches, copy all
-nine Java helpers to their matching `paper-server/src/main/java/` package paths,
+the Java helpers to their matching `paper-server/src/main/java/` package paths,
 verify the patch and helper inputs, then run:
 
 ```sh
@@ -170,13 +173,13 @@ world-data target with one planning pass per hour can be configured with:
 -Dfiesta.worldTier.schedulerTargetBytes=60000000000
 -Dfiesta.worldTier.schedulerIntervalSeconds=3600
 -Dfiesta.worldTier.schedulerPlanTimeoutSeconds=120
--Dfiesta.worldTier.schedulerAllowOnline=true
 ```
 
-Scheduling offloads while players are online is opt-in. Each pass asks the
+Scheduling requires an empty server. Each pass asks the
 companion CLI for up to eight oldest eligible bundles and tries them one at a
 time. Paper's exclusive lease rejects
-loaded or ticketed regions, while the CLI checks access age, local reserve, and
+loaded or ticketed regions, and its admission lease prevents new players joining
+while the file operation is in progress. The CLI checks access age, local reserve, and
 Luna quota. With the default 30-day cold age, regions accessed during rollout
 will not be candidates until they have aged past that threshold. A player can
 use the local region during network upload; the access-age and source checks

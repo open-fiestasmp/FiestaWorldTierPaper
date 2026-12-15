@@ -36,6 +36,22 @@ public final class FiestaTierE2E extends JavaPlugin {
             @EventHandler
             public void onPlayerJoin(final PlayerJoinEvent event) {
                 final String mode = System.getProperty("fiesta.test.mode", "");
+                if (mode.equals("admission")) {
+                    try {
+                        acquirePlayerAdmissionLease().close();
+                        report("ADMISSION_ACCEPTED_ONLINE_PLAYER");
+                    } catch (final java.lang.reflect.InvocationTargetException expected) {
+                        if (!(expected.getCause() instanceof IllegalStateException)) {
+                            throw new IllegalStateException(expected);
+                        }
+                        report("ADMISSION_ONLINE_PLAYER_BLOCKED_LEASE");
+                    } catch (final ReflectiveOperationException ex) {
+                        throw new IllegalStateException(ex);
+                    } catch (final Exception ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                    return;
+                }
                 if (!(mode.equals("outage") || mode.equals("cold"))) {
                     return;
                 }
@@ -104,10 +120,47 @@ public final class FiestaTierE2E extends JavaPlugin {
             }
         }, this);
         final String mode = System.getProperty("fiesta.test.mode", "");
-        if (mode.equals("chunky-lock")) {
+        if (mode.equals("admission")) {
+            Bukkit.getScheduler().runTaskLater(this, this::runAdmissionProbe, 20L);
+        } else if (mode.equals("chunky-lock")) {
             Bukkit.getScheduler().runTaskLater(this, this::runChunkyLockProbe, 20L);
         } else if (!mode.equals("cold")) {
             Bukkit.getScheduler().runTaskLater(this, this::runProbe, 20L);
+        }
+    }
+
+    private AutoCloseable acquirePlayerAdmissionLease() throws ReflectiveOperationException {
+        final Class<?> type = Class.forName("net.minecraft.server.FiestaPlayerAdmissionBarrier");
+        final Object barrier = type.getField("INSTANCE").get(null);
+        return (AutoCloseable)type.getMethod("tryAcquire", java.util.function.BooleanSupplier.class,
+            java.util.function.BooleanSupplier.class).invoke(barrier,
+                (java.util.function.BooleanSupplier)Bukkit::isPrimaryThread,
+                (java.util.function.BooleanSupplier)() -> Bukkit.getOnlinePlayers().isEmpty());
+    }
+
+    private void runAdmissionProbe() {
+        try {
+            final AutoCloseable lease = acquirePlayerAdmissionLease();
+            report("ADMISSION_LEASE_HELD");
+            new BukkitRunnable() {
+                private int ticks;
+
+                @Override
+                public void run() {
+                    final Path release = Path.of(System.getProperty("fiesta.test.release"));
+                    if (Files.exists(release) || ++this.ticks >= 1200) {
+                        try {
+                            lease.close();
+                            report("ADMISSION_LEASE_RELEASED");
+                        } catch (final Exception ex) {
+                            report("ADMISSION_LEASE_CLOSE_FAILED:" + ex);
+                        }
+                        cancel();
+                    }
+                }
+            }.runTaskTimer(this, 1L, 1L);
+        } catch (final Exception ex) {
+            report("ADMISSION_LEASE_FAILED:" + ex);
         }
     }
 

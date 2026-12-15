@@ -1,0 +1,89 @@
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java b/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
+index c43b43f..40ea3a0 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
+@@ -17,6 +17,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel
+ import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
+ import net.minecraft.nbt.CompoundTag;
+ import net.minecraft.server.MinecraftServer;
++import net.minecraft.server.FiestaPlayerAdmissionBarrier;
+ import net.minecraft.server.level.ServerLevel;
+ import net.minecraft.world.level.chunk.storage.FiestaWorldTierRestoreException;
+ import net.minecraft.world.level.chunk.storage.RegionFile;
+@@ -116,7 +117,11 @@ public final class MoonriseRegionFileIO {
+                         return;
+                     }
+                     FiestaRegionLeaseManager.ProcessLease processLease = null;
++                    FiestaPlayerAdmissionBarrier.Lease admissionLease = null;
+                     try {
++                        admissionLease = FiestaPlayerAdmissionBarrier.INSTANCE.tryAcquire(
++                            world.getServer()::isSameThread, () -> world.getServer().getPlayerList().getPlayerCount() == 0
++                        );
+                         final ChunkSystemServerLevel moonriseWorld = (ChunkSystemServerLevel)world;
+                         if (!moonriseWorld.moonrise$getChunkTaskScheduler().chunkHolderManager
+                             .isRegionUnloadedForTiering(regionX, regionZ)) {
+@@ -128,7 +133,8 @@ public final class MoonriseRegionFileIO {
+                                 .moonrise$closeRegionForTiering(regionX, regionZ);
+                         }
+                         processLease = FiestaRegionLeaseManager.acquireProcessLease(dimensionRoot, regionX, regionZ);
+-                        final RegionTieringLease tieringLease = new RegionTieringLease(lease, processLease);
++                        final RegionTieringLease tieringLease = new RegionTieringLease(lease, processLease, admissionLease);
++                        admissionLease = null;
+                         processLease = null; // ownership transferred to the returned lease
+                         if (!result.complete(tieringLease)) {
+                             tieringLease.close();
+@@ -141,6 +147,9 @@ public final class MoonriseRegionFileIO {
+                                 thr.addSuppressed(closeFailure);
+                             }
+                         }
++                        if (admissionLease != null) {
++                            admissionLease.close();
++                        }
+                         lease.close();
+                         result.completeExceptionally(thr);
+                     }
+@@ -230,11 +239,14 @@ public final class MoonriseRegionFileIO {
+     public static final class RegionTieringLease implements AutoCloseable {
+         private final FiestaRegionLeaseManager.Lease lease;
+         private final FiestaRegionLeaseManager.ProcessLease processLease;
++        private final FiestaPlayerAdmissionBarrier.Lease admissionLease;
+
+         private RegionTieringLease(final FiestaRegionLeaseManager.Lease lease,
+-                                   final FiestaRegionLeaseManager.ProcessLease processLease) {
++                                   final FiestaRegionLeaseManager.ProcessLease processLease,
++                                   final FiestaPlayerAdmissionBarrier.Lease admissionLease) {
+             this.lease = lease;
+             this.processLease = processLease;
++            this.admissionLease = admissionLease;
+         }
+
+         @Override
+@@ -244,7 +256,11 @@ public final class MoonriseRegionFileIO {
+             } catch (final IOException ex) {
+                 LOGGER.error("Could not release Fiesta region process lease", ex);
+             } finally {
+-                this.lease.close();
++                try {
++                    this.lease.close();
++                } finally {
++                    this.admissionLease.close();
++                }
+             }
+         }
+     }
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index a364532..6a8b61e 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -190,6 +190,11 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+         PacketUtils.ensureRunningOnSameThread(packet, this, this.server.packetProcessor());
+         this.finishCurrentTask(JoinWorldTask.TYPE);
+         this.connection.setupOutboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(this.server.registryAccess())));
++        // Admission and lease acquisition both run on the server thread.
++        if (net.minecraft.server.FiestaPlayerAdmissionBarrier.INSTANCE.blocksAdmission(this.server::isSameThread)) {
++            this.disconnect(Component.literal("The server is briefly preparing world storage. Please reconnect shortly."));
++            return;
++        }
+
+         try {
+             PlayerList playerList = this.server.getPlayerList();
