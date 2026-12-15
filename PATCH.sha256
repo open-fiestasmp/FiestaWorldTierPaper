@@ -4,7 +4,7 @@ cbf29943abb9260fad8614182c5736ece0ece4e0f0ecac597f231bff4f0382e4  paper-server/p
 e9175ed9ae8b6ec5c7f07e8584fcb63a85fa397ad9b9020b0ac0cd277e088395  paper-server/patches/features/0037-Add-region-leases-for-safe-world-tiering.patch
 f55243d7dae8bc977ef857be9510cabca36780359b76dc417540753a06da54ed  paper-server/patches/features/0038-Add-leased-region-offload-bridge.patch
 c86a3e6bd9f0e76ac730390e53d58cc19c9b1d61a98cee8a93921012a0c94ea2  paper-server/patches/features/0039-Add-opt-in-idle-world-tier-budget-scheduler.patch
-1be4e9688a13eee3e96c41050c3ed5c7a7679ee8d20a42c1222fed4f8d212ce2  paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionAccessTracker.java
+2f34c531f7f375c16fef193cc51b048ce11366249ab7395a4b1fb7d74d288f72  paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionAccessTracker.java
 fc83672b53e33d745991cbbfc180c1e6f252e75ba4a948f2816cd703f893fa92  paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionLeaseManager.java
 24756490a3497a4ddf6d3282516b20fbfc633e7710f93ff53f7fb1434fe2cd8d  paper-server/src/main/java/net/minecraft/server/FiestaProcessTree.java
 f5e7baf9a453184f1cec436483544a2cb37b5ac3bd1b645d0e460e265643d1ab  paper-server/src/main/java/net/minecraft/server/FiestaWorldTierScheduler.java
@@ -21,4 +21,4 @@ e888f3e87793f5f838dbb592238c4a48a5b1298cfa90d2cebd776bbaea2efcd0  paper-server/s
 3720458cd16eb981162fc039ef428f4bd3110962dbebec3be5a47653f56b8321  paper-server/src/main/java/net/minecraft/server/FiestaPlayerAdmissionBarrier.java
 7808dcc180e69dc7f4967f2151de93777e3dfbee4318c2e4279313afcf605fda  tests/FiestaPlayerAdmissionBarrierTest.java
 a94c8b6fa785365ba7964a8b828884e40b5c3f628c3f5e66d7a916a42c90806b  paper-server/patches/features/0043-Add-opt-in-local-control-for-held-tier-leases.patch
-8ab2ae640e42ade1365189c9cfada90170147eb898eac377a4f1665deb6a3b72  paper-server/src/main/java/net/minecraft/server/FiestaTierControl.java
+ca24a7eb0b26b1a3df91a27fa3c3476bb9bb8ff1c1f37d9f748d555bfe9dff9d  paper-server/src/main/java/net/minecraft/server/FiestaTierControl.java

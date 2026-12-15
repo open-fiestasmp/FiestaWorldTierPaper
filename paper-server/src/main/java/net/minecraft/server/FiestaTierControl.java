@@ -173,6 +173,13 @@ public final class FiestaTierControl {
                 while ((command = readLine(reader)) != null) {
                     if (command.equals("PING")) {
                         reply(writer, stopping ? "ERR stopping" : "HELD");
+                    } else if (command.equals("ACCESS")) {
+                        final long access = ca.spottedleaf.moonrise.patches.chunk_system.io.FiestaRegionAccessTracker
+                            .lastAccessMillis(lease.dimensionRoot(), x, z);
+                        final long started = ca.spottedleaf.moonrise.patches.chunk_system.io.FiestaRegionAccessTracker
+                            .trackingStartedMillis(lease.dimensionRoot());
+                        reply(writer, stopping || access < 0L || started <= 0L
+                            ? "ERR access" : "ACCESS " + access + " " + started);
                     } else if (command.equals("RELEASE")) {
                         lease.close();
                         released = true;

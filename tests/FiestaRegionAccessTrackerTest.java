@@ -23,9 +23,13 @@ public final class FiestaRegionAccessTrackerTest {
         try {
             require(!FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L),
                 "a region with unknown history must remain hot");
+            require(FiestaRegionAccessTracker.lastAccessMillis(dimension, regionX, regionZ) == 0L,
+                "unknown history must not be treated as a timestamp");
             FiestaRegionAccessTracker.recordAccess(dimension, regionX, regionZ);
             require(Files.isRegularFile(marker), "Paper access must create a durable region timestamp");
             final long timestamp = Long.parseLong(Files.readString(marker).trim());
+            require(FiestaRegionAccessTracker.lastAccessMillis(dimension, regionX, regionZ) >= timestamp,
+                "the latest in-memory access must be reported");
             require(!FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L, timestamp + 500L),
                 "recently used region must not be cold");
             require(FiestaRegionAccessTracker.isCold(dimension, regionX, regionZ, 1_000L, timestamp + 2_000L),
@@ -40,6 +44,11 @@ public final class FiestaRegionAccessTrackerTest {
             FiestaRegionAccessTracker.recordAccess(recoveryDimension, 0, 0);
             require(!FiestaRegionAccessTracker.isTrackingHealthy(recoveryDimension),
                 "unsafe metadata permissions must disable cold selection");
+            require(FiestaRegionAccessTracker.lastAccessMillis(recoveryDimension, 0, 0) < 0L,
+                "unhealthy tracking must not report a usable timestamp");
+            require(FiestaRegionAccessTracker.trackingStartedMillis(recoveryDimension) < 0L,
+                "unhealthy tracking must not report a continuous tracking window");
+            final long recoveryStarted = System.currentTimeMillis();
             require(!FiestaRegionAccessTracker.isCold(recoveryDimension, 0, 0, 1_000L),
                 "an unhealthy dimension must remain ineligible for cold selection");
             Files.setPosixFilePermissions(accessDirectory, PosixFilePermissions.fromString("rwx------"));
@@ -50,6 +59,8 @@ public final class FiestaRegionAccessTrackerTest {
             FiestaRegionAccessTracker.recordAccess(recoveryDimension, 0, 0);
             require(FiestaRegionAccessTracker.isTrackingHealthy(recoveryDimension),
                 "tracking must recover after the retry window when metadata permissions are repaired");
+            require(FiestaRegionAccessTracker.trackingStartedMillis(recoveryDimension) >= recoveryStarted,
+                "recovery must start a new continuous tracking window");
             require(Files.isRegularFile(accessDirectory.resolve("r.0.0.touch")),
                 "the recovery attempt must persist the region access timestamp");
 
@@ -62,8 +73,11 @@ public final class FiestaRegionAccessTrackerTest {
             final long legacyTimestamp = System.currentTimeMillis() - 10_000L;
             Files.writeString(legacyMarker, Long.toString(legacyTimestamp) + "\n");
             Files.setPosixFilePermissions(legacyMarker, PosixFilePermissions.fromString("rw-rw-r--"));
-            require(FiestaRegionAccessTracker.isCold(legacyDimension, 0, 0, 1_000L, legacyTimestamp + 2_000L),
-                "a valid restored marker with legacy permissions must remain eligible");
+            require(!FiestaRegionAccessTracker.isCold(legacyDimension, 0, 0, 1_000L, legacyTimestamp + 2_000L),
+                "history from before tracking began cannot establish coldness");
+            require(FiestaRegionAccessTracker.isCold(legacyDimension, 0, 0, 1_000L,
+                FiestaRegionAccessTracker.trackingStartedMillis(legacyDimension) + 2_000L),
+                "a valid restored marker may become cold after continuous tracking");
             require(Files.getPosixFilePermissions(legacyMarker).equals(PosixFilePermissions.fromString("rw-------")),
                 "a safe restored marker must be normalized to owner-only permissions");
             require(FiestaRegionAccessTracker.isTrackingHealthy(legacyDimension),

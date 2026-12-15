@@ -168,6 +168,13 @@ with mode `0600`. Paper creates `control.sock` during startup. A stale socket
 requires operator inspection before removal. Linux file locking and a shared
 UID are required. Leave the property unset on production.
 
+The held lease supports an `ACCESS` request when access tracking is enabled.
+It reports the latest region access and the start of continuous healthy
+tracking. A tracking failure or restart resets the usable idle window.
+The mover must combine this evidence with its own index and recheck it under
+the held lease before removing any source files. An unavailable tracker
+causes the request to fail closed.
+
 The disposable Paper and FUSE integration check lives in the companion
 FiestaTieredDaemon repository. It exercises held leases, open FUSE handles,
 rejected logins, restart exclusion and abandoned-lease recovery. Production
