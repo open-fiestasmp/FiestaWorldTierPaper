@@ -439,6 +439,12 @@ config. Keep keys, host-key files, backups, scripts, and results in that test
 setup. Never point a test at Fiesta's live world or mark a production region
 remote-only.
 
+The optional tier control socket must also disappear on a graceful dedicated
+server exit. Run `SERVER_JAR=/absolute/path/to/paper-bundler.jar python3
+tests/e2e/check-tier-control-shutdown.py` from the repository root to start,
+stop and restart a localhost-only disposable Paper instance using the same
+control directory. This check runs in the Paper integration workflow.
+
 On 2026-12-14 at 17:14 IST, `tests/run-marker-fixture.sh` passed all seven
 fixture groups, including restore-marker failure handling, helper-process
 cleanup, Chunky activity checks, and Chunky task-lock behavior. This compiles

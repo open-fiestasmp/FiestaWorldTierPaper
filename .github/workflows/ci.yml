@@ -80,6 +80,10 @@ jobs:
       - name: Build Paper bundler jar
         working-directory: paper
         run: ./gradlew createMojmapBundlerJar
+      - name: Verify tier control closes across a graceful restart
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+        run: python3 tests/e2e/check-tier-control-shutdown.py
       - name: Build disposable restore probe plugin
         run: |
           paper_api="$GITHUB_WORKSPACE/paper/paper-api/build/libs/paper-api-1.21.11-R0.1-SNAPSHOT.jar"

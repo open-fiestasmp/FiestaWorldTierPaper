@@ -22,3 +22,4 @@ e888f3e87793f5f838dbb592238c4a48a5b1298cfa90d2cebd776bbaea2efcd0  paper-server/s
 7808dcc180e69dc7f4967f2151de93777e3dfbee4318c2e4279313afcf605fda  tests/FiestaPlayerAdmissionBarrierTest.java
 a94c8b6fa785365ba7964a8b828884e40b5c3f628c3f5e66d7a916a42c90806b  paper-server/patches/features/0043-Add-opt-in-local-control-for-held-tier-leases.patch
 ca24a7eb0b26b1a3df91a27fa3c3476bb9bb8ff1c1f37d9f748d555bfe9dff9d  paper-server/src/main/java/net/minecraft/server/FiestaTierControl.java
+567642377755c87afc2196137085a3662006c26bf4f6a6497960bc984f9ffff7  paper-server/patches/features/0044-Close-tier-control-before-dedicated-server-exit.patch

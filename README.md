@@ -44,6 +44,8 @@ helpers:
   control socket for a held tier lease. It rejects acquisition while login or
   configuration is in progress and prevents a replacement Paper process from
   opening worlds while the mover holds the startup gate.
+- `paper-server/patches/features/0044-...patch` closes the control socket after
+  world shutdown and before the dedicated server exits the JVM.
 - `paper-server/src/main/java/.../FiestaTierControl.java` implements the
   private Unix socket and startup gate. It retains an abandoned lease until
   the mover releases its gate. The control is off unless
@@ -104,7 +106,7 @@ A follow-up clean worktree on 2026-11-25 applied patches 0034–0041 and built
 JAR contains the then-current six helpers. This build was isolated and was not
 deployed.
 
-All ten patches are ordered and version-specific. Rebase and rebuild them
+All eleven patches are ordered and version-specific. Rebase and rebuild them
 when Paper changes; do not apply them blindly to another Paper release.
 
 ## Runtime wiring
