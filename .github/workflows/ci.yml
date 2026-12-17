@@ -150,6 +150,7 @@ jobs:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
           PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
           FIESTA_TEST_CLIENT: '1'
+          FIESTA_TEST_RICH: '1'
         run: tests/e2e/check-markerless-recovery.sh
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:

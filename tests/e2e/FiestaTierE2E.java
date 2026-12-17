@@ -52,7 +52,7 @@ public final class FiestaTierE2E extends JavaPlugin {
                     }
                     return;
                 }
-                if (!(mode.equals("outage") || mode.equals("cold"))) {
+                if (!(mode.equals("outage") || mode.equals("outage-rich") || mode.equals("cold"))) {
                     return;
                 }
                 final World world = Bukkit.getWorld("world");

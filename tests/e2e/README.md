@@ -450,3 +450,9 @@ fixture groups, including restore-marker failure handling, helper-process
 cleanup, Chunky activity checks, and Chunky task-lock behavior. This compiles
 the helpers and fixtures into a temporary directory; it is not a live Paper,
 Luna outage, or player-connection test.
+
+On 2026-12-17, the rich markerless outage fixture also passed with a loopback
+client. The client received the restored target chunk 55.8 seconds after
+starting, including startup and the injected outage. This local measurement
+excludes internet latency and does not establish production readiness. The
+join hook must handle both outage modes so the client is sent to the target.
