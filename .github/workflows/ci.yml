@@ -61,6 +61,8 @@ jobs:
           cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionAccessTracker.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
           cp paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/FiestaRegionLeaseManager.java paper/paper-server/src/main/java/ca/spottedleaf/moonrise/patches/chunk_system/io/
           cp paper-server/src/main/java/net/minecraft/server/FiestaProcessTree.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaTierControl.java paper/paper-server/src/main/java/net/minecraft/server/
+          cp paper-server/src/main/java/net/minecraft/server/FiestaPlayerAdmissionBarrier.java paper/paper-server/src/main/java/net/minecraft/server/
           cp paper-server/src/main/java/net/minecraft/server/FiestaChunkyActivityGuard.java paper/paper-server/src/main/java/net/minecraft/server/
           cp paper-server/src/main/java/net/minecraft/server/FiestaChunkyTaskLock.java paper/paper-server/src/main/java/net/minecraft/server/
           cp paper-server/src/main/java/net/minecraft/server/FiestaWorldTierScheduler.java paper/paper-server/src/main/java/net/minecraft/server/
@@ -78,6 +80,10 @@ jobs:
       - name: Build Paper bundler jar
         working-directory: paper
         run: ./gradlew createMojmapBundlerJar
+      - name: Verify tier control closes across a graceful restart
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+        run: python3 tests/e2e/check-tier-control-shutdown.py
       - name: Build disposable restore probe plugin
         run: |
           paper_api="$GITHUB_WORKSPACE/paper/paper-api/build/libs/paper-api-1.21.11-R0.1-SNAPSHOT.jar"
@@ -123,6 +129,11 @@ jobs:
         run: tests/e2e/check-markerless-recovery.sh
       - name: Install the loopback Minecraft client
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/e2e/client
+      - name: Verify idle tier leases block and release player admission
+        env:
+          SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
+          PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
+        run: tests/e2e/check-player-admission.sh
       - name: Keep a partial disk-full region unavailable until restore succeeds
         env:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
@@ -139,6 +150,7 @@ jobs:
           SERVER_JAR: ${{ github.workspace }}/paper/paper-server/build/libs/paper-bundler-1.21.11-R0.1-SNAPSHOT-mojmap.jar
           PLUGIN_JAR: ${{ github.workspace }}/tests/e2e/build/FiestaTierE2E.jar
           FIESTA_TEST_CLIENT: '1'
+          FIESTA_TEST_RICH: '1'
         run: tests/e2e/check-markerless-recovery.sh
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:

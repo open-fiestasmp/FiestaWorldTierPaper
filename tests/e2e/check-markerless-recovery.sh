@@ -237,6 +237,9 @@ case "$operation" in
   recover-region)
     printf 'recover-region %s %s\n' "$region_x" "$region_z" >> "$root/attempts"
     if [ ! -e "$root/allow-restore" ]; then
+      if [ -e "$root/check-timeout-children" ]; then
+        exit "$(cat "$root/failure-exit-code")"
+      fi
       delay=$(cat "$root/restore-delay-seconds")
       if [ "$delay" -gt 0 ]; then
         sleep "$delay" &
@@ -417,6 +420,8 @@ if (( permanent_window > 0 )); then
   grep -Fq 'OUTAGE_SERVER_ALIVE_AND_LOCAL_CHUNK_LOADED' "$root/outage-result.log"
   grep -Fq 'retrying in' "$root/outage-server.log"
   if (( restore_delay_seconds > restore_timeout_seconds )); then
+    # Stop spawning new children while checking that timed-out ones have exited.
+    touch "$root/check-timeout-children"
     sleep "$((restore_timeout_seconds + 1))"
     if [[ -f "$root/restore-child-pids" ]]; then
       while read -r child child_start; do

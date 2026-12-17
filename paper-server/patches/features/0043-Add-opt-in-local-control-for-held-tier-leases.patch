@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiestaSMP Engineering <noreply@github.com>
+Subject: [PATCH] Add opt-in local control for held tier leases
+
+---
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java b/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
+index 40ea3a0..5f8624b 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
+@@ -120,7 +120,23 @@ public final class MoonriseRegionFileIO {
+                     FiestaPlayerAdmissionBarrier.Lease admissionLease = null;
+                     try {
+                         admissionLease = FiestaPlayerAdmissionBarrier.INSTANCE.tryAcquire(
+-                            world.getServer()::isSameThread, () -> world.getServer().getPlayerList().getPlayerCount() == 0
++                            world.getServer()::isSameThread, () -> {
++                                final MinecraftServer server = world.getServer();
++                                if (server.getPlayerList().getPlayerCount() != 0) return false;
++                                final var connections = server.getConnection().getConnections();
++                                synchronized (connections) {
++                                    for (final var connection : connections) {
++                                        if (!connection.isConnected()) continue;
++                                        final var listener = connection.getPacketListener();
++                                        if (listener instanceof net.minecraft.server.network.ServerLoginPacketListenerImpl
++                                            || listener instanceof net.minecraft.server.network.ServerConfigurationPacketListenerImpl
++                                            || listener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl) {
++                                            return false;
++                                        }
++                                    }
++                                }
++                                return true;
++                            }
+                         );
+                         final ChunkSystemServerLevel moonriseWorld = (ChunkSystemServerLevel)world;
+                         if (!moonriseWorld.moonrise$getChunkTaskScheduler().chunkHolderManager
+@@ -133,7 +149,7 @@ public final class MoonriseRegionFileIO {
+                                 .moonrise$closeRegionForTiering(regionX, regionZ);
+                         }
+                         processLease = FiestaRegionLeaseManager.acquireProcessLease(dimensionRoot, regionX, regionZ);
+-                        final RegionTieringLease tieringLease = new RegionTieringLease(lease, processLease, admissionLease);
++                        final RegionTieringLease tieringLease = new RegionTieringLease(lease, processLease, admissionLease, dimensionRoot);
+                         admissionLease = null;
+                         processLease = null; // ownership transferred to the returned lease
+                         if (!result.complete(tieringLease)) {
+@@ -240,13 +256,19 @@ public final class MoonriseRegionFileIO {
+         private final FiestaRegionLeaseManager.Lease lease;
+         private final FiestaRegionLeaseManager.ProcessLease processLease;
+         private final FiestaPlayerAdmissionBarrier.Lease admissionLease;
++        private final Path dimensionRoot;
+ 
+         private RegionTieringLease(final FiestaRegionLeaseManager.Lease lease,
+                                    final FiestaRegionLeaseManager.ProcessLease processLease,
+-                                   final FiestaPlayerAdmissionBarrier.Lease admissionLease) {
++                                   final FiestaPlayerAdmissionBarrier.Lease admissionLease, final Path dimensionRoot) {
+             this.lease = lease;
+             this.processLease = processLease;
+             this.admissionLease = admissionLease;
++            this.dimensionRoot = dimensionRoot;
++        }
++
++        public Path dimensionRoot() {
++            return this.dimensionRoot;
+         }
+ 
+         @Override
+diff --git a/net/minecraft/server/Main.java b/net/minecraft/server/Main.java
+index 9216e85..58e3bc2 100644
+--- a/net/minecraft/server/Main.java
++++ b/net/minecraft/server/Main.java
+@@ -93,6 +93,7 @@ public class Main {
+                 return;
+             }
+             */ // CraftBukkit end
++        boolean tierStartupHandedOff = false;
+         try {
+ 
+             Path path = (Path) optionSet.valueOf("pidFile"); // CraftBukkit
+@@ -177,6 +178,7 @@ public class Main {
+             Services services = Services.create(new com.destroystokyo.paper.profile.PaperAuthenticationService(Proxy.NO_PROXY), file, userCacheFile, optionSet); // Paper - pass OptionSet to load paper config files; override authentication service; fix world-container
+             // CraftBukkit start
+             String string = Optional.ofNullable((String) optionSet.valueOf("world")).orElse(dedicatedServerSettings.getProperties().levelName);
++            FiestaTierControl.beginStartup();
+             LevelStorageSource levelStorageSource = LevelStorageSource.createDefault(file.toPath());
+             LevelStorageSource.LevelStorageAccess levelStorageAccess = levelStorageSource.validateAndCreateAccess(string, LevelStem.OVERWORLD);
+             // CraftBukkit end
+@@ -342,6 +344,7 @@ public class Main {
+                     return dedicatedServer1;
+                 }
+             );
++            tierStartupHandedOff = true;
+             /* CraftBukkit start
+             Thread thread = new Thread("Server Shutdown Thread") {
+                 @Override
+@@ -354,6 +357,8 @@ public class Main {
+             */ // CraftBukkit end
+         } catch (Throwable var42) {
+             LOGGER.error(LogUtils.FATAL_MARKER, "Failed to start the minecraft server", var42);
++        } finally {
++            if (!tierStartupHandedOff) FiestaTierControl.stop();
+         }
+     }
+ 
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index dcfb480..75a3e0f 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1253,6 +1253,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             if (!this.initServer()) {
+                 throw new IllegalStateException("Failed to initialize server");
+             }
++            FiestaTierControl.ready(this);
+ 
+             this.nextTickTimeNanos = Util.getNanos();
+             this.initTickSchedule(); // Paper - improve tick loop
+@@ -1366,12 +1367,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+             this.onServerCrash(crashReport);
+         } finally {
++            FiestaTierControl.beginStopping();
+             try {
+                 this.stopped = true;
+                 this.stopServer();
+             } catch (Throwable var64) {
+                 LOGGER.error("Exception stopping the server", var64);
+             } finally {
++                FiestaTierControl.stop();
+                 //this.onServerExit(); // Paper - Improved watchdog support; moved into stop
+             }
+         }
+diff --git a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+index 51a29ab..1d1efbe 100644
+--- a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+@@ -205,6 +205,10 @@ public class ServerLoginPacketListenerImpl implements ServerLoginPacketListener,
+     }
+ 
+     private void verifyLoginAndFinishConnectionSetup(GameProfile profile) {
++        if (net.minecraft.server.FiestaPlayerAdmissionBarrier.INSTANCE.blocksAdmission(this.server::isSameThread)) {
++            this.disconnect(Component.literal("The server is briefly preparing world storage. Please reconnect shortly."));
++            return;
++        }
+         PlayerList playerList = this.server.getPlayerList();
+         Component component = org.bukkit.craftbukkit.event.CraftEventFactory.handleLoginResult(playerList.canPlayerLogin(this.connection.getRemoteAddress(), new NameAndId(profile)), this.paperLoginConnection, this.connection, profile, this.server, true); // Paper
+         if (component != null) {

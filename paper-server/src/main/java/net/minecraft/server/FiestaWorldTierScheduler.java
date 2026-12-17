@@ -33,13 +33,11 @@ public final class FiestaWorldTierScheduler {
     private static final String CONFIG_PROPERTY = "fiesta.worldTier.config";
     private static final String TARGET_PROPERTY = "fiesta.worldTier.schedulerTargetBytes";
     private static final String INTERVAL_PROPERTY = "fiesta.worldTier.schedulerIntervalSeconds";
-    private static final String ALLOW_ONLINE_PROPERTY = "fiesta.worldTier.schedulerAllowOnline";
     private static final String TIMEOUT_PROPERTY = "fiesta.worldTier.schedulerPlanTimeoutSeconds";
     private static final String DEFAULT_COMMAND = "/usr/local/bin/fiesta-world-tier";
     private static final String DEFAULT_CONFIG = "/etc/fiesta-world-tier/config.json";
     private static final long TARGET_BYTES = longProperty(TARGET_PROPERTY, -1L);
     private static final long INTERVAL_SECONDS = longProperty(INTERVAL_PROPERTY, 0L);
-    private static final boolean ALLOW_ONLINE = Boolean.getBoolean(ALLOW_ONLINE_PROPERTY);
     private static final long PLAN_TIMEOUT_SECONDS = longProperty(TIMEOUT_PROPERTY, 120L);
     private static final int MAX_PLAN_OUTPUT_BYTES = 64 * 1024;
     private static final int MAX_CANDIDATES_PER_PASS = 8;
@@ -68,7 +66,7 @@ public final class FiestaWorldTierScheduler {
 
         // Keep file scanning and the Luna quota probe off Paper's server thread.
         // The offload API rechecks loaded chunks and tickets under its lease.
-        if (!ALLOW_ONLINE && server.getPlayerList().getPlayerCount() != 0) {
+        if (server.getPlayerList().getPlayerCount() != 0) {
             ACTIVE.set(false);
             return;
         }
@@ -178,10 +176,8 @@ public final class FiestaWorldTierScheduler {
             ACTIVE.set(false);
             return;
         }
-        // Default mode remains idle-only. Online mode may select a cold region
-        // while other players are active; Paper's exclusive region lease
-        // rejects a candidate with holders or tickets before closing files.
-        if (!ALLOW_ONLINE && server.getPlayerList().getPlayerCount() != 0) {
+        // The admission barrier requires an empty server for each file operation.
+        if (server.getPlayerList().getPlayerCount() != 0) {
             ACTIVE.set(false);
             return;
         }

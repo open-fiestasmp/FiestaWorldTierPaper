@@ -5,7 +5,7 @@ Paper treats missing local data as empty terrain and for coordinating an
 explicit, leased offload call. This project is GPL-3.0
 because it changes Paper's GPL-licensed storage code.
 
-The implementation consists of eight ordered Paper patches and seven small Java
+The implementation consists of ten ordered Paper patches and Java
 helpers:
 
 - `paper-server/patches/features/0034-...patch` checks cold-region markers
@@ -37,6 +37,19 @@ helpers:
   Paper or returning an empty chunk.
 - `paper-server/patches/features/0041-...patch` leaves tier restore failures
   to the retry handler, which reports them at a bounded warning rate.
+- `paper-server/patches/features/0042-...patch` holds an idle-only player
+  admission lease during each region file operation and rejects new logins
+  until the lease is released. A player already online prevents acquisition.
+- `paper-server/patches/features/0043-...patch` adds an optional local
+  control socket for a held tier lease. It rejects acquisition while login or
+  configuration is in progress and prevents a replacement Paper process from
+  opening worlds while the mover holds the startup gate.
+- `paper-server/patches/features/0044-...patch` closes the control socket after
+  world shutdown and before the dedicated server exits the JVM.
+- `paper-server/src/main/java/.../FiestaTierControl.java` implements the
+  private Unix socket and startup gate. It retains an abandoned lease until
+  the mover releases its gate. The control is off unless
+  `fiesta.worldTier.controlDirectory` is set.
 - `paper-server/src/main/java/.../FiestaRegionRestorer.java` invokes the
   companion `fiesta-world-tier restore` command when needed, limits active
   restore helpers and journal-state lookups to four each per Paper process,
@@ -55,8 +68,8 @@ helpers:
   synced, region-level read/write timestamps when explicitly enabled; it is
   off by default and fails closed on unknown or invalid history.
 - `paper-server/src/main/java/.../FiestaWorldTierScheduler.java` runs the
-  planner off-thread and asks for up to eight cold candidates. Idle-only mode
-  is the default; explicit online mode relies on Paper's per-region checks.
+  planner off-thread and asks for up to eight cold candidates. Tier leases
+  require an empty server and temporarily block player admission.
   Before planning and before each offload attempt, it checks Chunky's queued
   executor futures, task maps, and finish-callback state. Missing Chunky is
   allowed; active work or an unreadable lifecycle state stops the scheduler
@@ -73,7 +86,7 @@ Use a clean Paper 1.21.11 source checkout at upstream commit
 `c5eb0790f199da6c38d0a650e1e5cd5415b28185` (the current Fiesta server base).
 Copy the feature patches into
 `paper-server/patches/features/` after the existing feature patches, copy all
-nine Java helpers to their matching `paper-server/src/main/java/` package paths,
+the Java helpers to their matching `paper-server/src/main/java/` package paths,
 verify the patch and helper inputs, then run:
 
 ```sh
@@ -93,7 +106,7 @@ A follow-up clean worktree on 2026-11-25 applied patches 0034–0041 and built
 JAR contains the then-current six helpers. This build was isolated and was not
 deployed.
 
-All eight patches are ordered and version-specific. Rebase and rebuild them
+All eleven patches are ordered and version-specific. Rebase and rebuild them
 when Paper changes; do not apply them blindly to another Paper release.
 
 ## Runtime wiring
@@ -148,6 +161,27 @@ enabling it to create the journal and initialize local region history. Paper
 refuses to start an offload snapshot or finalize eviction if journal lookup is
 disabled.
 
+## Optional local control
+
+The isolated Go `PaperGuard` adapter uses `-Dfiesta.worldTier.controlDirectory`
+to locate a private directory owned by the Paper and mover user. The directory
+must have mode `0700` and contain an existing regular `control.lock` file
+with mode `0600`. Paper creates `control.sock` during startup. A stale socket
+requires operator inspection before removal. Linux file locking and a shared
+UID are required. Leave the property unset on production.
+
+The held lease supports an `ACCESS` request when access tracking is enabled.
+It reports the latest region access and the start of continuous healthy
+tracking. A tracking failure or restart resets the usable idle window.
+The mover must combine this evidence with its own index and recheck it under
+the held lease before removing any source files. An unavailable tracker
+causes the request to fail closed.
+
+The disposable Paper and FUSE integration check lives in the companion
+FiestaTieredDaemon repository. It exercises held leases, open FUSE handles,
+rejected logins, restart exclusion and abandoned-lease recovery. Production
+eviction remains disabled.
+
 ## Scope and verification
 
 This integration provides demand restore and an experimental
@@ -170,13 +204,13 @@ world-data target with one planning pass per hour can be configured with:
 -Dfiesta.worldTier.schedulerTargetBytes=60000000000
 -Dfiesta.worldTier.schedulerIntervalSeconds=3600
 -Dfiesta.worldTier.schedulerPlanTimeoutSeconds=120
--Dfiesta.worldTier.schedulerAllowOnline=true
 ```
 
-Scheduling offloads while players are online is opt-in. Each pass asks the
+Scheduling requires an empty server. Each pass asks the
 companion CLI for up to eight oldest eligible bundles and tries them one at a
 time. Paper's exclusive lease rejects
-loaded or ticketed regions, while the CLI checks access age, local reserve, and
+loaded or ticketed regions, and its admission lease prevents new players joining
+while the file operation is in progress. The CLI checks access age, local reserve, and
 Luna quota. With the default 30-day cold age, regions accessed during rollout
 will not be candidates until they have aged past that threshold. A player can
 use the local region during network upload; the access-age and source checks
